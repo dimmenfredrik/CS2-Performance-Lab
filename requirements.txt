@@ -1,0 +1,7 @@
+PySide6>=6.6
+pyqtgraph>=0.13.7
+numpy>=1.26
+pytest>=8.0
+# Added in later milestones:
+#   optuna        (Milestone 5 — optimizer proposals)
+#   demoparser2   (Milestone 3 — CS2 demo parsing)
