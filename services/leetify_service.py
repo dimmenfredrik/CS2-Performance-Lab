@@ -13,10 +13,12 @@ Data flow
 4.  The Aim Lab page reads from the local table — no live API calls during
     navigation.
 
-API base: https://api-public-docs.cs-prod.leetify.com
+API base: https://api-public.cs-prod.leetify.com
 Endpoints used:
-  GET /api/profile/{steam64id}         → player overview + recent match IDs
-  GET /api/games/{game_id}             → per-match stats
+  GET /v3/profile?steam64_id={id}      → player overview
+  GET /v3/profile/matches?steam64_id={id} → match list
+  GET /v2/matches/{game_id}            → per-match stats
+Auth: Authorization: Bearer <api_key>
 """
 from __future__ import annotations
 
@@ -32,7 +34,7 @@ from database.database import Database
 
 log = logging.getLogger(__name__)
 
-API_BASE = "https://api.leetify.com"
+API_BASE = "https://api-public.cs-prod.leetify.com"
 LINK_WINDOW_S = 90 * 60   # ±90 min to link a Leetify match to a lab session
 
 
@@ -92,13 +94,16 @@ def sync(db: Database, cfg: LeetifyConfig, limit: int = 20) -> dict:
     """
     summary = {"fetched": 0, "new": 0, "linked": 0, "error": None}
     try:
-        profile = _get(f"{API_BASE}/api/profile/{cfg.steam_id}", cfg.api_key)
+        games = _get(
+            f"{API_BASE}/v3/profile/matches?steam64_id={cfg.steam_id}",
+            cfg.api_key,
+        )
     except LeetifyAPIError as exc:
         summary["error"] = str(exc)
         return summary
 
-    games = profile.get("games") or []
-    if not games:
+    if not isinstance(games, list):
+        summary["error"] = "Unexpected response from /v3/profile/matches"
         return summary
 
     for game in games[:limit]:
@@ -113,7 +118,7 @@ def sync(db: Database, cfg: LeetifyConfig, limit: int = 20) -> dict:
             continue
 
         try:
-            match_data = _get(f"{API_BASE}/api/games/{game_id}", cfg.api_key)
+            match_data = _get(f"{API_BASE}/v2/matches/{game_id}", cfg.api_key)
         except LeetifyAPIError as exc:
             log.warning("Could not fetch match %s: %s", game_id, exc)
             continue
