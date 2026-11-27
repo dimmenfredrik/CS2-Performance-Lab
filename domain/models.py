@@ -90,6 +90,7 @@ class MouseConfig:
     debounce_ms: Optional[float] = None
     windows_pointer_speed: Optional[int] = None  # 1–20 slider position (10 = default); CS2 raw input ignores it
     enhance_pointer_precision: Optional[bool] = None
+    model: str = "Endgame Gear OP1 8K V2"   # free text — a label only, nothing here validates against it
 
     def validate(self) -> None:
         spec = hardware_profiles()["mouse"]

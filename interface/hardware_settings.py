@@ -9,9 +9,10 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QHBoxLayout,
-                               QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
+                               QGridLayout, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSlider,
+                               QSpinBox, QVBoxLayout, QWidget)
 
 from core.paths import data_dir
 from core.settings import hardware_profiles
@@ -50,6 +51,71 @@ def mm_spin(lo: float, hi: float, step: float, value: float) -> QDoubleSpinBox:
     return s
 
 
+class _WheelGuard(QObject):
+    """Installed on every spinbox, combobox and slider in the editor: scrolling the mouse wheel over one
+    of them only changes its value while it actually has focus (click or Tab into it first). Otherwise the
+    wheel event is handed straight to the page's own scroll area, so an idle scroll over a field never
+    silently nudges a saved setting."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Wheel and not obj.hasFocus():
+            area = obj.parentWidget()
+            while area is not None and not isinstance(area, QScrollArea):
+                area = area.parentWidget()
+            if area is not None:
+                QApplication.sendEvent(area, event)
+            return True
+        return False
+
+
+def paired_slider(spin: QDoubleSpinBox, lo: float, hi: float, step: float) -> QWidget:
+    """A compact horizontal slider next to `spin`, two-way synced (drag the slider or type the number —
+    either updates the other, live). `scale` turns the float range into the integer one QSlider needs."""
+    scale = max(1, round(1 / step))
+    slider = QSlider(Qt.Horizontal)
+    slider.setRange(round(lo * scale), round(hi * scale))
+    slider.setMinimumWidth(110)
+    slider.setMaximumWidth(150)
+    busy = {"on": False}
+
+    def from_spin(v: float) -> None:
+        if busy["on"]:
+            return
+        busy["on"] = True
+        slider.setValue(round(v * scale))
+        busy["on"] = False
+
+    def from_slider(v: int) -> None:
+        if busy["on"]:
+            return
+        busy["on"] = True
+        spin.setValue(v / scale)
+        busy["on"] = False
+
+    spin.valueChanged.connect(from_spin)
+    slider.valueChanged.connect(from_slider)
+    from_spin(spin.value())
+    host = QWidget()
+    row = QHBoxLayout(host)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(ds.S2)
+    row.addWidget(spin)
+    row.addWidget(slider, 1)
+    host.slider = slider   # exposed for tests / further wiring
+    return host
+
+
+def pill_button(text: str, on_click) -> QPushButton:
+    """A small capsule button in the existing 'Quiet' style (picked up by the page's own soften() pass —
+    no new stylesheet rule)."""
+    b = QPushButton(text)
+    b.setObjectName("Quiet")
+    b.setCursor(Qt.PointingHandCursor)
+    b.setFixedHeight(28)
+    b.clicked.connect(lambda _=False: on_click())
+    return b
+
+
 class KeyRow:
     def __init__(self, grid: QGridLayout, row: int, key: str):
         kb = hardware_profiles()["keyboard"]
@@ -62,19 +128,25 @@ class KeyRow:
         self.press = mm_spin(rt["min"], rt["max"], rt["step"], 0.3)
         self.release = mm_spin(rt["min"], rt["max"], rt["step"], 0.3)
         self.continuous = QCheckBox("Continuous")
-        for col, w in enumerate([self.label, self.actuation, self.rt, self.press, self.release, self.continuous]):
+        # each numeric box gets a compact inline slider beside it (same 0.10-4.00 mm range as the spinbox);
+        # the grid keeps its six columns, just with a slider riding along inside the numeric ones.
+        self.actuation_row = paired_slider(self.actuation, a["min"], a["max"], a["step"])
+        self.press_row = paired_slider(self.press, rt["min"], rt["max"], rt["step"])
+        self.release_row = paired_slider(self.release, rt["min"], rt["max"], rt["step"])
+        for col, w in enumerate([self.label, self.actuation_row, self.rt, self.press_row, self.release_row,
+                                 self.continuous]):
             grid.addWidget(w, row, col)
         self.rt.toggled.connect(self._sync)
         self._sync()
 
     def _sync(self) -> None:
         on = self.rt.isChecked() and self._enabled
-        for w in (self.press, self.release, self.continuous):
+        for w in (self.press_row, self.release_row, self.continuous):
             w.setEnabled(on)
 
     def set_enabled(self, enabled: bool) -> None:
         self._enabled = enabled
-        for w in (self.actuation, self.rt):
+        for w in (self.actuation_row, self.rt):
             w.setEnabled(enabled)
         self._sync()
 
@@ -144,6 +216,10 @@ class HardwareSettingsPage(Page):
             del self.add
         page_add(self.editor)
         self.editor.setVisible(False)
+        self._wheel_guard = _WheelGuard(self)
+        for cls in (QAbstractSpinBox, QComboBox, QSlider):
+            for w in self.editor.findChildren(cls):
+                w.installEventFilter(self._wheel_guard)
 
         self._build_library()
         self._build_app_settings()
@@ -278,7 +354,9 @@ class HardwareSettingsPage(Page):
         self.detect_result = label("", "Caption", wrap=True)
         detect_row.addWidget(self.detect_btn)
         detect_row.addWidget(self.detect_result, 1)
-        form.addRow("Sensitivity", self.sens)
+        self.sens_row = paired_slider(self.sens, 0.20, 3.00, 0.01)
+        self.sens_slider = self.sens_row.slider
+        form.addRow("Sensitivity", self.sens_row)
         form.addRow("zoom_sensitivity_ratio", self.zoom)
         form.addRow("Resolution", self.resolution)
         form.addRow("", self.derived)
@@ -293,9 +371,22 @@ class HardwareSettingsPage(Page):
             "Held constant during Phase 1. 'Unknown' is a valid answer and better than guessing.")))
         form = QFormLayout()
         prof = hardware_profiles()["mouse"]
+        self.mouse_model = QComboBox()
+        self.mouse_model.setEditable(True)
+        self.mouse_model.addItems(["Endgame Gear OP1 8K V2", "Endgame Gear XM2we", "Logitech G Pro X Superlight 2",
+                                   "Razer Viper V3 Pro", "Zowie EC2-C"])
         self.dpi = QSpinBox()
         self.dpi.setRange(prof["dpi"]["min"], prof["dpi"]["max"])
         self.dpi.setSingleStep(50)
+        dpi_row = QHBoxLayout()
+        dpi_row.setSpacing(ds.S2)
+        dpi_row.addWidget(self.dpi)
+        self.dpi_presets = {}
+        for preset in (400, 800, 1600, 3200):
+            btn = pill_button(str(preset), (lambda p=preset: self.dpi.setValue(p)))
+            self.dpi_presets[preset] = btn
+            dpi_row.addWidget(btn)
+        dpi_row.addStretch(1)
         self.polling = QComboBox()
         for hz in prof["polling_rates_hz"]:
             self.polling.addItem(f"{hz} Hz", hz)
@@ -312,7 +403,8 @@ class HardwareSettingsPage(Page):
         self.pointer.setRange(0, 20)
         self.pointer.setSpecialValueText("Unknown")
         self.epp = tri_combo(None)
-        form.addRow("DPI", self.dpi)
+        form.addRow("Mouse model", self.mouse_model)
+        form.addRow("DPI", dpi_row)
         form.addRow("Polling rate", self.polling)
         card.body.addLayout(tidy_form(form))
         self.mouse_advanced = Collapsible("Advanced mouse details")
@@ -525,6 +617,7 @@ class HardwareSettingsPage(Page):
                 debounce_ms=None if self.debounce.value() < 0 else round(self.debounce.value(), 2),
                 windows_pointer_speed=self.pointer.value() or None,
                 enhance_pointer_precision=self.epp.currentData(),
+                model=self.mouse_model.currentText().strip() or MouseConfig().model,
             ),
             cs2=CS2Config(sensitivity=round(self.sens.value(), 4), zoom_sensitivity_ratio=round(self.zoom.value(), 4),
                           resolution=self.resolution.text().strip()),
@@ -535,6 +628,7 @@ class HardwareSettingsPage(Page):
         self.zoom.setValue(cfg.cs2.zoom_sensitivity_ratio)
         self.resolution.setText(cfg.cs2.resolution)
         m = cfg.mouse
+        self.mouse_model.setCurrentText(m.model)
         self.dpi.setValue(m.dpi)
         idx = self.polling.findData(m.polling_hz)
         self.polling.setCurrentIndex(max(idx, 0))

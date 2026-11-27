@@ -33,6 +33,20 @@ upgraded; a backup is made automatically before every upgrade.
   Drives both the test-ready state (`a.experiments`) and the pre-gate preview (`preview_experiments`) off the
   same `Experiment.compact` field (new); the gate grid, Setup evidence, Tests run, and every other screen are
   untouched. 207 tests pass.
+- Hardware & Settings, editor only (card layout, colors, spacing and typography unchanged everywhere else):
+  three targeted usability upgrades.
+  - Scroll-wheel guard: every spinbox, dropdown and slider in the editor only changes value from a wheel
+    scroll while it has focus (click or Tab into it first); an idle scroll over any of them now scrolls the
+    page instead, via a Qt event filter installed across the editor (`_WheelGuard`).
+  - Sensitivity gets a compact slider (0.20–3.00, step 0.01) next to the number box, two-way synced and
+    live-updating eDPI / cm-per-360°; DPI gets four one-click presets (400 / 800 / 1600 / 3200); Actuation,
+    RT press and RT release each get an inline slider (0.10–4.00 mm) beside the existing number box, for every
+    key row.
+  - The mouse model is now an editable dropdown (a few common mice plus free text) instead of a fixed label —
+    `MouseConfig.model` (new field, defaults to "Endgame Gear OP1 8K V2", backward-compatible with saved
+    configs).
+  - 9 new tests (the wheel guard in isolation and wired into the real page, the paired-slider two-way sync,
+    the DPI presets, the mouse-model round trip); 216 tests pass.
 
 ## v1.07 update 11 — soft grouped style everywhere (27 Nov 2026)
 
