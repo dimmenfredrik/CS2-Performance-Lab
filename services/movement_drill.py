@@ -33,6 +33,7 @@ LATE_MS = 8.0
 EARLY_MS = 12.0
 SPREAD_MAX_MS = 40.0
 CENTER_MS = 10.0
+PCT_WITHIN_TOL_LOW = 15.0   # % — below this, "only N% within ±2 ms" can't be called a steady cadence
 
 # drill parameters (fixed coaching cues, not derived from the metrics)
 BIAS_MINUTES = 4
@@ -81,7 +82,11 @@ def diagnosis(overlap_rate_pct: Optional[float], spread_ms: Optional[float], med
     if spread_ms is None:
         return bias_line
     tol_bit = f", only {pct_within_tol:.0f}% within ±2 ms" if pct_within_tol is not None else ""
-    if spread_ms > SPREAD_MAX_MS:
+    # A low within-tolerance share is itself a sign of a swinging cadence, even when the raw spread
+    # sits just under SPREAD_MAX_MS — otherwise the sentence can call out "only 8% within ±2 ms" in
+    # the same breath as "a steady, repeatable cadence", which contradicts itself.
+    low_pct = pct_within_tol is not None and pct_within_tol < PCT_WITHIN_TOL_LOW
+    if spread_ms > SPREAD_MAX_MS or low_pct:
         spread_line = (f" Spread is {spread_ms:.0f} ms{tol_bit}—inconsistent cadence between peeks, not just "
                       "a single fixed delay.")
     else:

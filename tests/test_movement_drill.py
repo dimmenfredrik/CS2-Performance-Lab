@@ -99,6 +99,15 @@ def test_diagnosis_calls_out_spread_as_rhythm_not_a_fixed_delay():
     assert "inconsistent cadence between peeks, not just a single fixed delay" in text
 
 
+def test_diagnosis_does_not_call_a_low_within_tolerance_share_steady():
+    # Real session data: spread (35 ms) sits just under the 40 ms "steady" cutoff, but only 8% of
+    # switches land within +/-2 ms — the sentence must not call that "a steady, repeatable cadence".
+    text = diagnosis(54.0, 35.0, -4.5, -0.9, -4.5, 8.0)
+    assert "35 ms" in text and "8%" in text
+    assert "inconsistent cadence between peeks, not just a single fixed delay" in text
+    assert "steady" not in text
+
+
 def test_diagnosis_says_no_bias_when_both_directions_are_centred():
     text = diagnosis(20.0, 25.0, 0.5, 1.0, -1.5, 70.0)
     assert text.startswith("No single direction shows a persistent median bias.")

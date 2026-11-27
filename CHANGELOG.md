@@ -22,6 +22,11 @@ upgraded; a backup is made automatically before every upgrade.
   the cross-session agreement gate that the real per-key test still waits for.
 - `services/movement_drill.py` and `services/wooting_suggest.py` (new `pooled_medians` fields `spread_ms` /
   `pct_within_tol`, new `preview_experiments()`); 205 tests pass (193 + 12 new, covering the new copy).
+- Fix (found testing against a real session): the spread sentence could say "only 8% within ±2 ms—a steady,
+  repeatable cadence" in the same breath — a low within-tolerance share now reads as inconsistent even when the
+  raw spread sits just under the 40 ms cutoff. 206 tests pass.
+- Version string bumped to 1.08 (was left at 1.07 in the first v1.08 package; window title and Quit button now
+  read correctly).
 
 ## v1.07 update 11 — soft grouped style everywhere (27 Nov 2026)
 
