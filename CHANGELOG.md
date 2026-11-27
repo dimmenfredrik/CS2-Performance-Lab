@@ -5,6 +5,42 @@ Each version comes in its own folder, `CS2_Performance_Lab_vX.YY`. Your data is 
 older folder as a fallback. An older version will refuse to open a database that a newer version has
 upgraded; a backup is made automatically before every upgrade.
 
+## v1.08 update 4 — Estimated "early shot" counter in movement telemetry (28 Nov 2026)
+
+- Layout, colors, spacing and card structure unchanged everywhere, including Optimizer, Setup Evidence and
+  Tests Run — new telemetry signal, one new compact line in Movement Lab, nothing else moved.
+- New schema migration (v7): an `early_shot_events` table records a Mouse1 press that landed shortly after a
+  counter-strafe key press (the key pressed to stop or reverse a strafe). Only the shots that qualify as
+  "early" are stored — `occurred_ms`, `offset_us` (counter-press → shot), and the `window_us` in effect at the
+  time, so later re-analysis with a different window is possible without re-deriving from raw input. Older
+  sessions simply have no rows here (count 0): no backfill or migration of existing data was needed.
+- New `monitoring/early_shot.py`: a small, isolated, pure-logic `EarlyShotDetector` — no Windows, no Qt, no
+  database — that recognises a counter-strafe key press directly from key state (the opposite key is still
+  down, or was released a moment ago) rather than waiting on `TransitionDetector`'s own result, since an
+  "overlap"-style switch isn't resolved there until the outgoing key is released, which can be after the shot
+  already happened. The early-shot window (150 ms default) and the gap-style pending-release cap (500 ms,
+  mirroring `detector.py`'s own capture cap) are both constructor parameters, kept in this one file so they
+  can be tuned — or the whole signal ignored — without touching the strafe-transition detector, the
+  classifier, or anything that stores data. This is explicitly an ESTIMATE: a coarse timing proxy for
+  "fired before the stop likely settled," not a reconstruction of CS2's own accuracy model.
+- `monitoring/capture_win.py` (Windows Raw Input) now also registers for the mouse device and forwards Mouse1
+  down/up events (`("key", "MOUSE1", is_down, t_us)`) alongside the existing W/A/S/D/F24 stream — still a pure
+  listener (`RIDEV_INPUTSINK`), nothing else about mouse movement or other buttons is read or sent anywhere.
+- `monitoring/service.py`: `MonitorService` now also feeds A/D key events and Mouse1-down events to an
+  `EarlyShotDetector`, batches qualifying early shots the same way strafe transitions are batched, and
+  flushes them to a new `StrafeStore.insert_early_shot_batch()` / `early_shot_count()` pair.
+- Movement Lab: one new compact line under the existing "All switches" stats tile — no new card, no
+  animation — `Est. early shots: 80 / 500 strafes (16%)`, denominator the same "strafes" count already shown
+  alongside it. Reads cleanly as `0 / N strafes (0%)` when there's session data but no early shots, and is
+  hidden entirely (alongside the rest of the stats tile) when there's no strafe data to show at all.
+  `services/session_blocks.py` gained `early_shots_for_sessions()` / `early_shots_for_rollup()`, matching the
+  existing `strafes_for_sessions()` / `strafes_for_rollup()` pattern exactly.
+- Tests: 23 new (`tests/test_early_shot.py` — pure detector logic; `tests/test_monitor_service.py` — Mouse1
+  end to end through `MonitorService`; `tests/test_monitoring.py` — store round-trip, immutability, and old
+  sessions reading back a clean 0; `tests/test_session_blocks.py` — the two new query helpers;
+  `tests/test_early_shot_ui.py` — the Movement Lab line's text and visibility in all three states).
+  269 tests pass (246 + 23 new).
+
 ## v1.08 update 3 — Wooting/Wootility sweep + magnetic-keyboard future-proofing (28 Nov 2026)
 
 - Layout, colors, spacing and card structure unchanged everywhere; copy, new fields, and one shared-helper fix.

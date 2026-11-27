@@ -119,3 +119,57 @@ def test_capture_failure_is_reported_and_data_kept(monitor, ctx, baseline_config
     assert not monitor.monitoring and monitor.last_error == "boom"
     assert monitor.store.total() == 1
     assert ctx.sessions.active_session() is None
+
+
+# ---- estimated early shots (Mouse1 shortly after a counter-strafe key press) ----------------
+
+def test_mouse1_shortly_after_counter_strafe_is_recorded_as_an_early_shot(monitor, ctx, baseline_config):
+    ctx.configs.save_and_set_current(baseline_config, "Baseline")
+    monitor.start()
+    monitor.feed_event("A", True, 0)
+    monitor.feed_event("D", True, 250 * MS)          # counter-strafe: D pressed while A still held
+    monitor.feed_event("MOUSE1", True, 300 * MS)     # fired 50 ms after the counter press
+    monitor.feed_event("A", False, 310 * MS)
+    monitor.flush()
+    session = ctx.sessions.active_session()
+    assert monitor.store.early_shot_count(session["id"]) == 1
+
+
+def test_mouse1_well_after_counter_strafe_is_not_an_early_shot(monitor, ctx, baseline_config):
+    ctx.configs.save_and_set_current(baseline_config, "Baseline")
+    monitor.start()
+    monitor.feed_event("A", True, 0)
+    monitor.feed_event("D", True, 250 * MS)
+    monitor.feed_event("MOUSE1", True, 250 * MS + 1_000 * MS)   # a full second later: not "shortly after"
+    monitor.flush()
+    # Nothing qualified, so no session was even opened — nothing at all was recorded.
+    assert ctx.sessions.active_session() is None
+    assert monitor.store.total() == 0
+
+
+def test_mouse1_with_no_preceding_counter_strafe_is_not_an_early_shot(monitor, ctx, baseline_config):
+    ctx.configs.save_and_set_current(baseline_config, "Baseline")
+    monitor.start()
+    monitor.feed_event("MOUSE1", True, 0)
+    monitor.flush()
+    assert monitor.store.total() == 0  # no session opened either: nothing was recorded at all
+
+
+def test_mouse1_is_ignored_when_monitoring_is_off(monitor, ctx, baseline_config):
+    ctx.configs.save_and_set_current(baseline_config, "Baseline")
+    monitor.feed_event("A", True, 0)
+    monitor.feed_event("D", True, 250 * MS)
+    monitor.feed_event("MOUSE1", True, 260 * MS)
+    monitor.flush()
+    assert ctx.sessions.active_session() is None
+
+
+def test_mouse1_release_is_harmless(monitor, ctx, baseline_config):
+    """Only the down edge is used for shot timing; an up event must not raise or get stored."""
+    ctx.configs.save_and_set_current(baseline_config, "Baseline")
+    monitor.start()
+    monitor.feed_event("A", True, 0)
+    monitor.feed_event("D", True, 250 * MS)
+    monitor.feed_event("MOUSE1", False, 260 * MS)
+    monitor.flush()
+    assert monitor.store.total() == 0

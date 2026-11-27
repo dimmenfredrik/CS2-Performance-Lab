@@ -1,17 +1,20 @@
-"""Keyboard capture process (Windows Raw Input, background listener).
+"""Keyboard + Mouse1 capture process (Windows Raw Input, background listener).
 
 Runs in its OWN process so that nothing else (interface, database, charts) can
-delay the moment a key event is timestamped. It only LISTENS: Raw Input with
-RIDEV_INPUTSINK receives a copy of each key event. It is not a hook, it is not
+delay the moment a key or click event is timestamped. It only LISTENS: Raw Input
+with RIDEV_INPUTSINK receives a copy of each event. It is not a hook, it is not
 in the input path, and it cannot delay or change what CS2 receives.
 
-Only W, A, S, D (by physical key position) and F24 (used by the timing
-self-test) are forwarded. Every other key is dropped here and never leaves this
-process.
+Only W, A, S, D (by physical key position), F24 (used by the timing self-test),
+and the left mouse button (Mouse1, used only for the estimated early-shot
+signal — see monitoring/early_shot.py) are forwarded. No mouse movement and no
+other button is read or sent anywhere; every other key is dropped here and
+never leaves this process.
 
 Messages sent to the parent over the pipe:
     ("ready", pid, qpc_frequency, t_us)   capture is running
     ("key", code, is_down, t_us)          t_us = QueryPerformanceCounter in microseconds
+                                           code is "W"/"A"/"S"/"D"/"F24"/"MOUSE1"
     ("error", text)
 """
 from __future__ import annotations
@@ -76,9 +79,23 @@ def _run(conn, stop_event) -> None:  # pragma: no cover
     class RAWINPUT_KEYBOARD(ctypes.Structure):
         _fields_ = [("header", RAWINPUTHEADER), ("keyboard", RAWKEYBOARD)]
 
+    # RAWMOUSE's usButtonFlags/usButtonData overlay a ULONG (ulButtons) in the real struct; the
+    # explicit 2-byte pad below reproduces that layout without needing a ctypes union. Only the
+    # button flags are read — no movement field here is used for anything.
+    class RAWMOUSE(ctypes.Structure):
+        _fields_ = [("usFlags", wintypes.USHORT), ("_pad", wintypes.USHORT),
+                    ("usButtonFlags", wintypes.USHORT), ("usButtonData", wintypes.USHORT),
+                    ("ulRawButtons", wintypes.ULONG), ("lLastX", wintypes.LONG), ("lLastY", wintypes.LONG),
+                    ("ulExtraInformation", wintypes.ULONG)]
+
+    class RAWINPUT_MOUSE(ctypes.Structure):
+        _fields_ = [("header", RAWINPUTHEADER), ("mouse", RAWMOUSE)]
+
     WM_INPUT, WM_TIMER = 0x00FF, 0x0113
-    RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD = 0x00000100, 0x10000003, 1
+    RIDEV_INPUTSINK, RID_INPUT = 0x00000100, 0x10000003
+    RIM_TYPEMOUSE, RIM_TYPEKEYBOARD = 0, 1
     RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1 = 1, 2, 4
+    RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP = 0x0001, 0x0002
     HWND_MESSAGE = wintypes.HWND(-3)
     ABOVE_NORMAL_PRIORITY_CLASS, THREAD_PRIORITY_HIGHEST = 0x00008000, 2
 
@@ -138,8 +155,11 @@ def _run(conn, stop_event) -> None:  # pragma: no cover
     if not hwnd:
         raise ctypes.WinError(ctypes.get_last_error())
 
-    rid = RAWINPUTDEVICE(0x01, 0x06, RIDEV_INPUTSINK, hwnd)  # generic desktop / keyboard
-    if not user32.RegisterRawInputDevices(ctypes.byref(rid), 1, ctypes.sizeof(RAWINPUTDEVICE)):
+    rid = (RAWINPUTDEVICE * 2)(
+        RAWINPUTDEVICE(0x01, 0x06, RIDEV_INPUTSINK, hwnd),  # generic desktop / keyboard
+        RAWINPUTDEVICE(0x01, 0x02, RIDEV_INPUTSINK, hwnd),  # generic desktop / mouse (Mouse1 only, used)
+    )
+    if not user32.RegisterRawInputDevices(rid, 2, ctypes.sizeof(RAWINPUTDEVICE)):
         raise ctypes.WinError(ctypes.get_last_error())
 
     user32.SetTimer(hwnd, 1, 250, None)  # wake 4×/s to check whether we should stop
@@ -147,7 +167,7 @@ def _run(conn, stop_event) -> None:  # pragma: no cover
 
     buf = ctypes.create_string_buffer(256)
     header_size = ctypes.sizeof(RAWINPUTHEADER)
-    min_size = ctypes.sizeof(RAWINPUT_KEYBOARD)
+    min_size = min(ctypes.sizeof(RAWINPUT_KEYBOARD), ctypes.sizeof(RAWINPUT_MOUSE))
     size = wintypes.UINT()
     msg = wintypes.MSG()
     conn.send(("ready", os.getpid(), freq, now_us()))
@@ -161,9 +181,9 @@ def _run(conn, stop_event) -> None:  # pragma: no cover
             size.value = ctypes.sizeof(buf)
             n = user32.GetRawInputData(wintypes.HANDLE(msg.lParam), RID_INPUT, buf, ctypes.byref(size), header_size)
             if n != 0xFFFFFFFF and n >= min_size:
-                ri = RAWINPUT_KEYBOARD.from_buffer(buf)
-                if ri.header.dwType == RIM_TYPEKEYBOARD:
-                    kb = ri.keyboard
+                dwType = RAWINPUTHEADER.from_buffer(buf).dwType
+                if dwType == RIM_TYPEKEYBOARD and n >= ctypes.sizeof(RAWINPUT_KEYBOARD):
+                    kb = RAWINPUT_KEYBOARD.from_buffer(buf).keyboard
                     code = None
                     if kb.VKey == VK_F24:
                         code = "F24"
@@ -171,6 +191,12 @@ def _run(conn, stop_event) -> None:  # pragma: no cover
                         code = SCAN_TO_CODE.get(kb.MakeCode)
                     if code is not None:
                         conn.send(("key", code, not kb.Flags & RI_KEY_BREAK, t_us))
+                elif dwType == RIM_TYPEMOUSE and n >= ctypes.sizeof(RAWINPUT_MOUSE):
+                    bf = RAWINPUT_MOUSE.from_buffer(buf).mouse.usButtonFlags
+                    if bf & RI_MOUSE_LEFT_BUTTON_DOWN:
+                        conn.send(("key", "MOUSE1", True, t_us))
+                    elif bf & RI_MOUSE_LEFT_BUTTON_UP:
+                        conn.send(("key", "MOUSE1", False, t_us))
         elif msg.message == WM_TIMER:
             if stop_event.is_set() or (parent is not None and not parent.is_alive()):
                 break

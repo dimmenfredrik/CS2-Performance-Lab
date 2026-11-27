@@ -422,6 +422,11 @@ class MovementLabPage(Page):
         row.addSpacing(S2)
         row.addWidget(self.summary, 1)
         tile.body.addLayout(row)
+        self.early_shot_label = ds.t("", MICRO + 1, T2, 600)
+        self.early_shot_label.setToolTip("Estimated: a Mouse1 press landing shortly after a counter-strafe key "
+                                         "press, timed from raw key/click events — not CS2's own accuracy model.")
+        self.early_shot_label.setVisible(False)
+        tile.body.addWidget(self.early_shot_label)
         self.all_tile = tile        # lives in the 'Distribution & all-switch stats' disclosure
         self.add(card)
         self.empty = ds.t("No strafes recorded yet. Play with CS2 open and they appear here.", BODY, T3, wrap=True)
@@ -628,6 +633,16 @@ class MovementLabPage(Page):
             return B.strafes_for_rollup(self.ctx.db, cfg, data[1]) if cfg is not None else None
         return B.strafes_for_sessions(self.ctx.db, list(data[1]))
 
+    def _selected_early_shots(self) -> int:
+        from services import session_blocks as B
+        data = self.session_pick.currentData()
+        if not data:
+            return 0
+        if data[0] == "rollup":
+            cfg = self.ctx.configs.current_id()
+            return B.early_shots_for_rollup(self.ctx.db, cfg, data[1]) if cfg is not None else 0
+        return B.early_shots_for_sessions(self.ctx.db, list(data[1]))
+
     def _ghosts(self, cfg: ClassifierConfig) -> list:
         """Medians of the newest other sessions on the current setup, as faint ticks on the ruler."""
         from services import session_blocks as B
@@ -664,6 +679,7 @@ class MovementLabPage(Page):
                 card.set("—")
             self.session_card.set_status(T3, "Timing verdict", "")
             self._show_drills([], "")
+            self.early_shot_label.setVisible(False)
             return
         cfg = self.monitor.classifier
         offsets, dirs = selected
@@ -686,6 +702,14 @@ class MovementLabPage(Page):
         self.card_median.set_color(_status_color(g.median_offset_ms, cfg))
         self.summary.setText(_summary_html(g.median_offset_ms, groups["AD"].median_offset_ms,
                                            groups["DA"].median_offset_ms, cfg))
+        if g.n > 0:
+            early_n = self._selected_early_shots()
+            pct = 100.0 * early_n / g.n
+            self.early_shot_label.setText(f"Est. early shots: {ds.thin(early_n)} / {ds.thin(g.n)} strafes "
+                                          f"({pct:.0f}%)")
+            self.early_shot_label.setVisible(True)
+        else:
+            self.early_shot_label.setVisible(False)
 
         for key in ("AD", "DA"):
             self.readouts[key].show_group(groups[key], cfg, x[d == key] if d.size else np.asarray([]))

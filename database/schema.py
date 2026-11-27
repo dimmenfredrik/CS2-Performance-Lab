@@ -282,4 +282,32 @@ ALTER TABLE sessions ADD COLUMN game_mode TEXT;
 ALTER TABLE sessions ADD COLUMN map_name TEXT;
 """,
     ),
+    (
+        7,
+        """
+-- Estimated "early shot" timing: a Mouse1 press that landed shortly after a counter-strafe key
+-- press (see monitoring/early_shot.py). This is a coarse ESTIMATE of shooting before the stop
+-- likely settled, not a reconstruction of CS2's own accuracy model, so only the shots that
+-- qualified are stored here rather than every Mouse1 press.
+--   occurred_ms   wall-clock time of the Mouse1 press, milliseconds since 1970 (UTC)
+--   offset_us     time from the counter-strafe key press to this shot, in microseconds (>= 0)
+--   window_us     the early-shot window in effect when this was recorded, for later re-analysis
+--   source        1 = Windows Raw Input key/mouse events
+-- Older sessions simply have no rows here (count 0), so this is backward compatible with no
+-- migration of existing data needed.
+CREATE TABLE early_shot_events (
+    id            INTEGER PRIMARY KEY,
+    session_id    INTEGER NOT NULL REFERENCES sessions(id),
+    occurred_ms   INTEGER NOT NULL,
+    offset_us     INTEGER NOT NULL,
+    window_us     INTEGER NOT NULL,
+    source        INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX idx_early_shot_session ON early_shot_events(session_id);
+CREATE TRIGGER no_delete_early_shots BEFORE DELETE ON early_shot_events
+BEGIN SELECT RAISE(ABORT, 'Early-shot measurements cannot be deleted; flag the session instead'); END;
+CREATE TRIGGER immutable_early_shots BEFORE UPDATE ON early_shot_events
+BEGIN SELECT RAISE(ABORT, 'Early-shot measurements are immutable'); END;
+""",
+    ),
 ]

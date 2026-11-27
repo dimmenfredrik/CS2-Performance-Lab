@@ -107,6 +107,53 @@ def test_today_follows_the_gaming_day():
     assert hi - lo == 86_400_000 and lo < _ms(18, 23) < hi
 
 
+# ── estimated early shots ─────────────────────────────────────────────────────
+
+def _add_early_shot(ctx, sid, when_ms, offset_us=50_000, window_us=150_000):
+    ctx.db.execute(
+        "INSERT INTO early_shot_events(session_id, occurred_ms, offset_us, window_us) VALUES (?,?,?,?)",
+        (sid, when_ms, offset_us, window_us))
+
+
+def test_early_shots_for_sessions_counts_across_a_block(ctx, baseline_config):
+    cid = ctx.configs.save_and_set_current(baseline_config, "Base")
+    a = _add(ctx, cid, _ms(17, 1), [1000, -2000])
+    b = _add(ctx, cid, _ms(17, 1, 1), [3000])
+    _add_early_shot(ctx, a, _ms(17, 1) + 50)
+    _add_early_shot(ctx, a, _ms(17, 1) + 150)
+    _add_early_shot(ctx, b, _ms(17, 1, 1) + 50)
+    assert B.early_shots_for_sessions(ctx.db, [a, b]) == 3
+    assert B.early_shots_for_sessions(ctx.db, []) == 0
+
+
+def test_a_session_with_no_early_shots_counts_zero(ctx, baseline_config):
+    """Older sessions, recorded before this feature existed, simply have no rows here."""
+    cid = ctx.configs.save_and_set_current(baseline_config, "Base")
+    a = _add(ctx, cid, _ms(17, 1), [1000])
+    assert B.early_shots_for_sessions(ctx.db, [a]) == 0
+
+
+def test_early_shots_for_rollup_matches_the_same_config_and_time_window(ctx, baseline_config):
+    import dataclasses
+    other = ctx.configs.save_and_set_current(
+        dataclasses.replace(baseline_config, cs2=dataclasses.replace(baseline_config.cs2, sensitivity=2.0)), "Other")
+    other_sid = _add(ctx, other, _ms(19, 7), [9000])
+    _add_early_shot(ctx, other_sid, _ms(19, 7) + 50)     # other config: never counted
+
+    cid = ctx.configs.save_and_set_current(baseline_config, "Base")
+    old = _add(ctx, cid, _ms(1, 20), [1000])
+    _add_early_shot(ctx, old, _ms(1, 20) + 50)           # 18 days before 'now': not in "today"
+    today_sid = _add(ctx, cid, _ms(19, 7), [1000])
+    _add_early_shot(ctx, today_sid, _ms(19, 7) + 50)
+    _add_early_shot(ctx, today_sid, _ms(19, 7) + 60)
+    flagged = _add(ctx, cid, _ms(19, 8), [1000], flag=True)
+    _add_early_shot(ctx, flagged, _ms(19, 8) + 50)       # flagged: excluded
+
+    now = _ms(19, 12)
+    assert B.early_shots_for_rollup(ctx.db, cid, "today", now_ms=now) == 2
+    assert B.early_shots_for_rollup(ctx.db, cid, "all", now_ms=now) == 3
+
+
 # ── picker ────────────────────────────────────────────────────────────────────
 
 def test_picker_shows_rollups_then_merged_blocks(ctx, baseline_config):

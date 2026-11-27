@@ -74,6 +74,22 @@ class StrafeStore:
     def total(self) -> int:
         return self.db.query_one("SELECT COUNT(*) AS n FROM strafe_events")["n"]
 
+    # ---- estimated early shots -------------------------------------------
+    def insert_early_shot_batch(self, rows: Sequence[tuple[int, int, int, int]]) -> None:
+        """rows: (session_id, occurred_ms, offset_us, window_us)"""
+        if not rows:
+            return
+        with self.db.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO early_shot_events(session_id, occurred_ms, offset_us, window_us, source) "
+                f"VALUES (?,?,?,?,{SOURCE_RAW_INPUT})",
+                rows,
+            )
+
+    def early_shot_count(self, session_id: int) -> int:
+        return self.db.query_one(
+            "SELECT COUNT(*) AS n FROM early_shot_events WHERE session_id = ?", (session_id,))["n"]
+
     # ---- self-test results ----------------------------------------------
     def save_selftest(self, result: dict) -> None:
         self.db.execute(

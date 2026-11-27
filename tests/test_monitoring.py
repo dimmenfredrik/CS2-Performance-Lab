@@ -121,6 +121,29 @@ def test_store_round_trip_and_protection(ctx, baseline_config):
     assert store.for_config(cid) == ([], [])  # flagged sessions are left out of comparisons
 
 
+def test_early_shot_store_round_trip_and_protection(ctx, baseline_config):
+    cid, sid = _session(ctx, baseline_config)
+    store = StrafeStore(ctx.db)
+    store.insert_early_shot_batch([(sid, 1_700_000_000_000, 50_000, 150_000),
+                                   (sid, 1_700_000_000_400, 10_000, 150_000)])
+    assert store.early_shot_count(sid) == 2
+    store.insert_early_shot_batch([])  # no-op, like insert_batch([])
+    assert store.early_shot_count(sid) == 2
+    with pytest.raises(sqlite3.IntegrityError):
+        ctx.db.execute("DELETE FROM early_shot_events")
+    with pytest.raises(sqlite3.IntegrityError):
+        ctx.db.execute("UPDATE early_shot_events SET offset_us = 0")
+
+
+def test_a_session_with_no_early_shots_is_zero_not_an_error(ctx, baseline_config):
+    """Backward compatibility: a session recorded before this feature existed has no rows at
+    all in early_shot_events, and must read back as a clean 0 rather than failing."""
+    cid, sid = _session(ctx, baseline_config)
+    store = StrafeStore(ctx.db)
+    store.insert_batch([(sid, 1_700_000_000_000, "AD", -4200, 250_000)])  # old-style strafe data only
+    assert store.early_shot_count(sid) == 0
+
+
 def test_classifier_settings_persist(ctx):
     store = StrafeStore(ctx.db)
     assert store.classifier() == ClassifierConfig()

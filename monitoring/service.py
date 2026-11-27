@@ -19,6 +19,7 @@ from monitoring import diagnostics, selftest, validation
 from monitoring.classify import ClassifierConfig
 from monitoring.capture import CaptureProcess, capture_available
 from monitoring.detector import LEFT, RIGHT, Transition, TransitionDetector
+from monitoring.early_shot import MOUSE1, EarlyShotDetector
 from monitoring.store import StrafeStore
 from services.context import AppContext
 
@@ -46,6 +47,7 @@ class MonitorService(QObject):
         self.classifier = self.store.classifier()
         self._validation: Optional[dict] = None  # {"times": [...], "down": {...}, "started_capture": bool}
         self.detector = TransitionDetector()
+        self.early_shot = EarlyShotDetector()
         self.monitoring = False
         self.capture_ready = False
         self.last_error = ""
@@ -58,6 +60,7 @@ class MonitorService(QObject):
         # (context, game_mode, map_name) for automatically opened sessions; updated from game state.
         self._game: tuple[str, Optional[str], Optional[str]] = ("free_play", None, None)
         self._buffer: list[tuple] = []
+        self._early_shot_buffer: list[tuple] = []
         self._anchor: Optional[tuple[float, int]] = None  # (wall ms, monotonic µs) at the same instant
         self._selftest_events: Optional[list[tuple[bool, int]]] = None
         self._capture = (capture_factory or CaptureProcess)(self._message.emit)
@@ -82,6 +85,7 @@ class MonitorService(QObject):
                                "measurement can be tied to the settings it was made with.")
         self.last_error = ""
         self.detector.reset()
+        self.early_shot.reset()
         self._capture.start()
         self.monitoring = True
         self._timer.start()
@@ -141,8 +145,15 @@ class MonitorService(QObject):
             if held.get(code) != down:  # skip auto-repeat: Windows generates those, not the keyboard
                 held[code] = down
                 self._validation["times"].append(t_us)
+        if code == MOUSE1:
+            if down and self.monitoring:
+                offset_us = self.early_shot.on_shot(t_us)
+                if offset_us is not None:
+                    self._record_early_shot(t_us, offset_us)
+            return
         if code not in (LEFT, RIGHT) or not self.monitoring:
             return
+        self.early_shot.on_key(code, down, t_us)
         was_down = self.detector.is_down(code)
         tr = self.detector.feed(code, down, t_us)
         if was_down != down:
@@ -172,6 +183,27 @@ class MonitorService(QObject):
         wall_ms = int(self._anchor[0] + (tr.t_us - self._anchor[1]) / 1000.0)
         self._buffer.append((sid, wall_ms, tr.direction, tr.offset_us, tr.prev_hold_us))
         self.transition.emit(tr, sid)
+
+    def _record_early_shot(self, t_us: int, offset_us: int) -> None:
+        if self.recording_gate is not None:
+            try:
+                allowed = self.recording_gate()
+            except Exception:
+                log.exception("Recording gate failed; recording early shot anyway")
+                allowed = None
+            if allowed is False:  # dead, spectating, in a menu, typing or in buy time
+                return
+        try:
+            sid = self._ensure_session()
+        except Exception as e:
+            self.last_error = str(e)
+            log.exception("Could not open a session for monitoring")
+            self.state_changed.emit()
+            return
+        if self._anchor is None:
+            self._anchor = (time.time() * 1000.0, t_us)
+        wall_ms = int(self._anchor[0] + (t_us - self._anchor[1]) / 1000.0)
+        self._early_shot_buffer.append((sid, wall_ms, offset_us, self.early_shot.window_us))
 
     def _ensure_session(self) -> int:
         if self.session_id is not None:
@@ -214,16 +246,25 @@ class MonitorService(QObject):
         self._session_is_auto = False
 
     def flush(self) -> None:
-        if not self._buffer:
-            return
-        rows, self._buffer = self._buffer, []
-        try:
-            self.store.insert_batch(rows)
-        except Exception:
-            log.exception("Writing %d strafe measurements failed; keeping them for the next attempt", len(rows))
-            self._buffer = rows + self._buffer
-            return
-        self.flushed.emit()
+        if self._buffer:
+            rows, self._buffer = self._buffer, []
+            try:
+                self.store.insert_batch(rows)
+            except Exception:
+                log.exception("Writing %d strafe measurements failed; keeping them for the next attempt", len(rows))
+                self._buffer = rows + self._buffer
+            else:
+                self.flushed.emit()
+        if self._early_shot_buffer:
+            rows, self._early_shot_buffer = self._early_shot_buffer, []
+            try:
+                self.store.insert_early_shot_batch(rows)
+            except Exception:
+                log.exception("Writing %d early-shot measurements failed; keeping them for the next attempt",
+                              len(rows))
+                self._early_shot_buffer = rows + self._early_shot_buffer
+            else:
+                self.flushed.emit()
 
     # ---- interpretation settings ------------------------------------------
     def set_classifier(self, cfg: ClassifierConfig) -> None:

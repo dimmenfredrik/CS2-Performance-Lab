@@ -86,6 +86,18 @@ def strafes_for_sessions(db: Database, session_ids: list[int]) -> tuple[list[int
     return [r["offset_us"] for r in rows], [r["direction"] for r in rows]
 
 
+def early_shots_for_sessions(db: Database, session_ids: list[int]) -> int:
+    """Count of estimated early shots (monitoring/early_shot.py) across these sessions. Older
+    sessions simply have no rows, so this is 0 for them — no backward-compatibility handling
+    needed beyond that."""
+    if not session_ids:
+        return 0
+    marks = ",".join("?" * len(session_ids))
+    row = db.query_one(f"SELECT COUNT(*) AS n FROM early_shot_events WHERE session_id IN ({marks})",
+                       tuple(session_ids))
+    return row["n"] if row else 0
+
+
 ROLLUPS = {
     "today": "Today (all sessions on current config)",
     "week": "Last 7 days (current config)",
@@ -114,3 +126,13 @@ def strafes_for_rollup(db: Database, config_id: int, kind: str,
         (config_id, lo, hi),
     )
     return [r["offset_us"] for r in rows], [r["direction"] for r in rows]
+
+
+def early_shots_for_rollup(db: Database, config_id: int, kind: str, now_ms: Optional[int] = None) -> int:
+    lo, hi = rollup_range(kind, now_ms)
+    row = db.query_one(
+        """SELECT COUNT(*) AS n FROM early_shot_events e JOIN sessions s ON s.id = e.session_id
+           WHERE s.config_id = ? AND s.flagged_invalid = 0 AND e.occurred_ms >= ? AND e.occurred_ms < ?""",
+        (config_id, lo, hi),
+    )
+    return row["n"] if row else 0
