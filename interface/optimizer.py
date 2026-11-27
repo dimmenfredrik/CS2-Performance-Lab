@@ -91,9 +91,10 @@ class OptimizerPage(Page):
 
     # ---- 1 · per-key test -----------------------------------------------------------
     def _build_perkey(self) -> None:
-        self.add_layout(ds.section_head("Per-key Wooting test", "uses every strafe on this setup · decides which "
+        self.add_layout(ds.section_head("Per-key actuation test", "uses every strafe on this setup · decides which "
                                         "key to test", number="1", number_color=DUSK_TEXT)[0])
-        card = ds.VerdictCard(DUSK_TEXT, "Per-key test", "display only — nothing changes in Wootility", soft=True)
+        card = ds.VerdictCard(DUSK_TEXT, "Per-key test", "display only — apply manually in your keyboard software",
+                              soft=True)
         self.perkey_card = card
         body = card.add_body((S4, S4, S4, S4), S5, "h")
         left = QVBoxLayout()
@@ -246,13 +247,24 @@ class OptimizerPage(Page):
             self.where_line.setText(f"A → D {ds.signed(ad)} ms, D → A {ds.signed(da)} ms across your "
                                     f"{pooled['n_sessions']} play session{'' if pooled['n_sessions'] == 1 else 's'} "
                                     "on this setup.")
-        if a.experiments:
+        is_mechanical = not current.config.keyboard.is_magnetic()
+        if is_mechanical:
+            self._show_tweaks(False)
+            if failed:
+                self.where_next.setText("Standard mechanical keyboard — there's no actuation or Rapid Trigger "
+                                        "value to test here. Once every gate passes, check Movement Lab for a "
+                                        "drill targeting this asymmetry instead.")
+            else:
+                self.where_next.setText("This setup is a standard mechanical keyboard, so there's no hardware "
+                                        "value to adjust here. Head to Movement Lab for a drill targeting this "
+                                        "timing pattern instead.")
+        elif a.experiments:
             self.where_next.setText("")
             self._show_tweaks(True)
             ds.set_micro(self.tweaks_header, f"Candidate tweaks · try 1 change at a time ({W.TEST_SESSIONS} sessions each)")
             self._fill_tweak_rows(a.experiments, g)
             self.tweaks_footer.setText("Save each version in Hardware & Settings · ~1–2 ms est. per 0.1 mm · "
-                                       "display only — no Wootility write")
+                                       "display only — apply manually in your keyboard software")
         elif ad is not None and da is not None:
             preview = W.preview_experiments(ad, da, current.config)
             if preview:
@@ -262,11 +274,11 @@ class OptimizerPage(Page):
                                            f"time ({W.TEST_SESSIONS} sessions each)")
                 self._fill_tweak_rows(preview, g)
                 self.tweaks_footer.setText("Save each version in Hardware & Settings · ~1–2 ms est. per 0.1 mm · "
-                                           "display only — no Wootility write")
+                                           "display only — apply manually in your keyboard software")
             else:
                 self._show_tweaks(False)
                 self.where_next.setText(f"Average offsets: A → D {ds.signed(ad)} ms, D → A {ds.signed(da)} ms. "
-                                        "A candidate Wooting adjustment will show here once a hardware profile "
+                                        "A candidate actuation adjustment will show here once a hardware profile "
                                         "is saved.")
         else:
             self._show_tweaks(False)

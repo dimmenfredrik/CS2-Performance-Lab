@@ -61,19 +61,28 @@ class WootingConfig:
     keys: dict[str, KeyConfig] = field(default_factory=lambda: {k: KeyConfig() for k in MOVEMENT_KEYS})
     onboard_profile: Optional[int] = None  # which on-board profile slot holds this config, if any
     firmware: str = ""
+    model: str = "Wooting 60HE+"           # free text — a label only, nothing here validates against it
+    switch_type: str = "magnetic"          # "magnetic" (Hall Effect / adjustable-travel) or "mechanical"
+                                           # (fixed-actuation switches — no per-key travel or Rapid Trigger)
+
+    def is_magnetic(self) -> bool:
+        return self.switch_type != "mechanical"
 
     def validate(self) -> None:
         missing = [k for k in MOVEMENT_KEYS if k not in self.keys]
         if missing:
             raise ValidationError(f"Missing key settings for {', '.join(missing)}")
-        for k in MOVEMENT_KEYS:
-            self.keys[k].validate(k)
+        if self.is_magnetic():   # a standard mechanical board has no travel/RT values to range-check
+            for k in MOVEMENT_KEYS:
+                self.keys[k].validate(k)
 
     def is_uniform(self) -> bool:
         first = self.keys["W"]
         return all(self.keys[k] == first for k in MOVEMENT_KEYS)
 
     def summary(self) -> str:
+        if not self.is_magnetic():
+            return f"{self.model or 'Standard mechanical'} · fixed actuation"
         if self.is_uniform():
             return "WASD " + self.keys["W"].summary()
         return " | ".join(f"{k} {self.keys[k].summary()}" for k in MOVEMENT_KEYS)
@@ -143,7 +152,9 @@ class HardwareConfig:
         kb = d.get("keyboard", {})
         keys = {k: KeyConfig(**v) for k, v in kb.get("keys", {}).items()}
         return HardwareConfig(
-            keyboard=WootingConfig(keys=keys, onboard_profile=kb.get("onboard_profile"), firmware=kb.get("firmware", "")),
+            keyboard=WootingConfig(keys=keys, onboard_profile=kb.get("onboard_profile"), firmware=kb.get("firmware", ""),
+                                  model=kb.get("model", WootingConfig().model),
+                                  switch_type=kb.get("switch_type", WootingConfig().switch_type)),
             mouse=MouseConfig(**d.get("mouse", {})),
             cs2=CS2Config(**d.get("cs2", {})),
         )

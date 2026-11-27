@@ -193,8 +193,8 @@ class HardwareSettingsPage(Page):
     def __init__(self, ctx: AppContext, feedback=None):
         super().__init__("Hardware & Settings", help_text=(
             "Record the settings you actually use. Changing values here does NOT change your keyboard, mouse or "
-            "CS2: apply them in Wootility, the Endgame Gear tool and CS2 first, then save. Every saved "
-            "configuration is kept permanently and can be restored."))
+            "CS2: apply them in your keyboard's and mouse's own configuration software and in CS2 first, then "
+            "save. Every saved configuration is kept permanently and can be restored."))
         self.ctx = ctx
         self.feedback = feedback
         self.since_chip = self.add_header(ds.Chip("", ""))
@@ -236,8 +236,8 @@ class HardwareSettingsPage(Page):
 
     # ---- locked-in card -------------------------------------------------------
     def _build_locked(self) -> None:
-        card = ds.VerdictCard(ds.MINT, "Locked in · current setup", "saved settings — the app never writes to Wootility",
-                              soft=True)
+        card = ds.VerdictCard(ds.MINT, "Locked in · current setup",
+                              "saved settings — the app never writes to your keyboard or mouse software", soft=True)
         self.locked = card
         body = card.add_body((ds.S4, ds.S4, ds.S4, ds.S3), ds.S5, "h")
         self.travel = {}
@@ -250,7 +250,8 @@ class HardwareSettingsPage(Page):
         body.addWidget(ds.vline())
         specs = QVBoxLayout()
         specs.setSpacing(ds.S2)
-        specs.addWidget(ds.micro("Wooting 60HE+ · A and D"))
+        self.kb_spec_label = ds.micro("Wooting 60HE+ · A and D")
+        specs.addWidget(self.kb_spec_label)
         self.kb_big = ds.t("", 28, ds.T1, 800)
         self.kb_line = ds.t("", ds.BODY, ds.T2, wrap=True)
         specs.addWidget(self.kb_big)
@@ -307,23 +308,32 @@ class HardwareSettingsPage(Page):
             self.since_chip.set_text("No setup saved yet")
             return
         cfg = current.config
-        for key in "AD":
-            k = cfg.keyboard.keys[key]
-            self.caps[key].set_state(sub=f"{k.actuation_mm:.2f}")
-            rt = k.rapid_trigger and k.rt_press_mm is not None and k.rt_release_mm is not None
-            self.travel[key].set_values(k.actuation_mm, k.rt_press_mm if rt else None, k.rt_release_mm if rt else None)
-        a, d = cfg.keyboard.keys["A"], cfg.keyboard.keys["D"]
-        if a.actuation_mm == d.actuation_mm:
-            self.kb_big.setText(f"{a.actuation_mm:.2f} mm actuation")
+        kb = cfg.keyboard
+        ds.set_micro(self.kb_spec_label, f"{kb.model or 'Keyboard'} · A and D")
+        if not kb.is_magnetic():
+            for key in "AD":
+                self.caps[key].set_state(sub="")
+                self.travel[key].set_values(None, None, None)
+            self.kb_big.setText(kb.model or "Standard mechanical")
+            self.kb_line.setText("Fixed-actuation switches — no per-key travel or Rapid Trigger to record.")
         else:
-            self.kb_big.setText(f"A {a.actuation_mm:.2f} · D {d.actuation_mm:.2f} mm")
-        same_wasd = cfg.keyboard.is_uniform()
-        if a == d:
-            line = key_line(a).split(" · ", 1)[1] if " · " in key_line(a) else ""
-            self.kb_line.setText(("Rapid Trigger " + line.replace("RT ", "") if line.startswith("RT ") else line)
-                                 + (" · same on W A S D" if same_wasd else ""))
-        else:
-            self.kb_line.setText(f"A {key_line(a)}\nD {key_line(d)}")
+            for key in "AD":
+                k = kb.keys[key]
+                self.caps[key].set_state(sub=f"{k.actuation_mm:.2f}")
+                rt = k.rapid_trigger and k.rt_press_mm is not None and k.rt_release_mm is not None
+                self.travel[key].set_values(k.actuation_mm, k.rt_press_mm if rt else None, k.rt_release_mm if rt else None)
+            a, d = kb.keys["A"], kb.keys["D"]
+            if a.actuation_mm == d.actuation_mm:
+                self.kb_big.setText(f"{a.actuation_mm:.2f} mm actuation")
+            else:
+                self.kb_big.setText(f"A {a.actuation_mm:.2f} · D {d.actuation_mm:.2f} mm")
+            same_wasd = kb.is_uniform()
+            if a == d:
+                line = key_line(a).split(" · ", 1)[1] if " · " in key_line(a) else ""
+                self.kb_line.setText(("Rapid Trigger " + line.replace("RT ", "") if line.startswith("RT ") else line)
+                                     + (" · same on W A S D" if same_wasd else ""))
+            else:
+                self.kb_line.setText(f"A {key_line(a)}\nD {key_line(d)}")
         self.spec_edpi.setText(f"{cfg.edpi:g}")
         self.spec_dpi.setText(f"{cfg.mouse.dpi} · {cfg.cs2.sensitivity:g}")
         self.spec_cm.setText(f"{cfg.cm_per_360:.1f} cm")
@@ -423,9 +433,29 @@ class HardwareSettingsPage(Page):
 
     def _build_keyboard(self) -> None:
         card = Card()
-        card.body.addLayout(header_row("Wooting 60HE+ · movement keys", help_text=(
-            "Enter the values exactly as shown in Wootility for the profile you're using. Snap Tap / SOCD is "
-            "intentionally not part of experiments (Valve servers kick for it).")))
+        head = header_row("Wooting 60HE+ · movement keys", help_text=(
+            "Enter the values exactly as shown in your keyboard's configuration software for the profile "
+            "you're using. Snap Tap / SOCD is intentionally not part of experiments (Valve servers kick for it)."))
+        self.kb_header_label = head.itemAt(0).widget()
+        card.body.addLayout(head)
+        vendor_row = QHBoxLayout()
+        vendor_row.setSpacing(ds.S2)
+        self.kb_model = QComboBox()
+        self.kb_model.setEditable(True)
+        self.kb_model.addItems(["Wooting 60HE+", "Razer Huntsman V3 Pro", "SteelSeries Apex Pro", "DrunkDeer",
+                               "Other Hall Effect", "Standard Mechanical Keyboard"])
+        self.kb_switch = QComboBox()
+        self.kb_switch.addItem("Magnetic / Hall Effect", "magnetic")
+        self.kb_switch.addItem("Standard Mechanical", "mechanical")
+        vendor_row.addWidget(label("Keyboard model", "Dim"))
+        vendor_row.addWidget(self.kb_model, 1)
+        vendor_row.addWidget(label("Switch type", "Dim"))
+        vendor_row.addWidget(self.kb_switch)
+        card.body.addLayout(vendor_row)
+        self.kb_mechanical_note = ds.t(
+            "Standard mechanical keyboards have fixed actuation — there's no per-key travel or Rapid Trigger to "
+            "tune here. The Optimizer will suggest Movement Lab drills instead.", ds.BODY - 1, ds.T3, wrap=True)
+        card.body.addWidget(self.kb_mechanical_note)
         top = QHBoxLayout()
         self.uniform = QCheckBox("Same settings for W, A, S, D")
         self.uniform.setChecked(True)
@@ -447,13 +477,24 @@ class HardwareSettingsPage(Page):
         for col, h in enumerate(["Key", "Actuation", "", "RT press", "RT release", ""]):
             grid.addWidget(label(h, "Dim"), 0, col)
         self.key_rows = {k: KeyRow(grid, i + 1, k) for i, k in enumerate(MOVEMENT_KEYS)}
+        self.kb_grid_host = host
         card.body.addWidget(host)
         for row in self.key_rows.values():
             for w in (row.actuation, row.press, row.release):
                 w.valueChanged.connect(self._mirror_uniform)
             for w in (row.rt, row.continuous):
                 w.toggled.connect(self._mirror_uniform)
+        self.kb_model.currentTextChanged.connect(self._sync_switch_type)
+        self.kb_switch.currentIndexChanged.connect(self._sync_switch_type)
+        self._sync_switch_type()
         self.add(card)
+
+    def _sync_switch_type(self, *_args) -> None:
+        mechanical = self.kb_switch.currentData() == "mechanical"
+        model = self.kb_model.currentText().strip() or WootingConfig().model
+        self.kb_header_label.setText(f"{model} · movement keys".upper())
+        self.kb_grid_host.setVisible(not mechanical)
+        self.kb_mechanical_note.setVisible(mechanical)
 
     def _build_save(self) -> None:
         card = Card()
@@ -609,6 +650,8 @@ class HardwareSettingsPage(Page):
                 keys={k: r.get() for k, r in self.key_rows.items()},
                 onboard_profile=self.profile_slot.value() or None,
                 firmware=self.kb_fw.text().strip(),
+                model=self.kb_model.currentText().strip() or WootingConfig().model,
+                switch_type=self.kb_switch.currentData() or WootingConfig().switch_type,
             ),
             mouse=MouseConfig(
                 dpi=self.dpi.value(), polling_hz=self.polling.currentData(), firmware=self.mouse_fw.text().strip(),
@@ -642,12 +685,16 @@ class HardwareSettingsPage(Page):
         kb = cfg.keyboard
         self.profile_slot.setValue(kb.onboard_profile or 0)
         self.kb_fw.setText(kb.firmware)
+        self.kb_model.setCurrentText(kb.model)
+        idx = self.kb_switch.findData(kb.switch_type)
+        self.kb_switch.setCurrentIndex(max(idx, 0))
         self.uniform.blockSignals(True)
         self.uniform.setChecked(kb.is_uniform())
         self.uniform.blockSignals(False)
         for k, row in self.key_rows.items():
             row.put(kb.keys[k])
         self._sync_uniform()
+        self._sync_switch_type()
         self._update_derived()
 
     def _update_derived(self) -> None:

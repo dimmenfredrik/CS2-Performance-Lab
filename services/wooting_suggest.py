@@ -175,6 +175,8 @@ def pooled_medians(db: Database, config_id: int, classifier: ClassifierConfig) -
 
 
 def experiments(late_dir: str, early_dir: str, late_ms: float, early_ms: float, hw: HardwareConfig) -> list:
+    if not hw.keyboard.is_magnetic():
+        return []   # standard mechanical switches have no actuation/Rapid Trigger travel to adjust
     keys = hw.keyboard.keys
     out = []
 

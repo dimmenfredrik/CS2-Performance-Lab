@@ -174,7 +174,7 @@ def test_optimizer_shows_candidate_preview_before_gates_pass(ctx, qapp):
     footer = opt.tweaks_footer.text()
     assert "Save each version in Hardware & Settings" in footer
     assert "~1–2 ms est. per 0.1 mm" in footer
-    assert "display only — no Wootility write" in footer
+    assert "display only — apply manually in your keyboard software" in footer
 
 
 def test_optimizer_hides_candidate_preview_once_the_real_test_is_ready(ctx, qapp, baseline_config):

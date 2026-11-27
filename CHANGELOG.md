@@ -5,6 +5,31 @@ Each version comes in its own folder, `CS2_Performance_Lab_vX.YY`. Your data is 
 older folder as a fallback. An older version will refuse to open a database that a newer version has
 upgraded; a backup is made automatically before every upgrade.
 
+## v1.08 update 2 — vendor-agnostic keyboard support (27 Nov 2026)
+
+- Layout, colors, spacing and card structure unchanged everywhere; this is new fields + copy only.
+- `domain/models.py`: `WootingConfig` gets two new backward-compatible fields — `model` (free text, default
+  "Wooting 60HE+") and `switch_type` ("magnetic" or "mechanical", default "magnetic"). A mechanical board skips
+  the per-key actuation/Rapid Trigger range validation entirely (there's nothing there to range-check), and
+  `summary()` reports "<model> · fixed actuation" instead of a fake mm reading. Fixed a related bug while here:
+  `HardwareConfig.from_dict` built `WootingConfig` from explicit keyword args rather than `**kwargs`, so the new
+  fields would silently not round-trip through saved configs without this fix.
+- Hardware & Settings, keyboard section: the model is now an editable dropdown (Wooting 60HE+, Razer Huntsman V3
+  Pro, SteelSeries Apex Pro, DrunkDeer, Other Hall Effect, Standard Mechanical Keyboard, or free text), next to a
+  Magnetic/Hall Effect vs. Standard Mechanical switch-type toggle. The card header and the locked-setup card's
+  keyboard label now track the selected model. Choosing Standard Mechanical hides the per-key actuation/RT
+  travel grid and shows a short explanatory note instead; the locked-setup card shows the model name and "fixed
+  actuation" rather than a mm reading for a mechanical setup.
+- Optimizer, Section 1 only: "Per-key Wooting test" → "Per-key actuation test", "nothing changes in Wootility" /
+  "no Wootility write" → "apply manually in your keyboard software", "candidate Wooting adjustment" → "candidate
+  actuation adjustment". For a standard mechanical setup, `services/wooting_suggest.experiments()` /
+  `preview_experiments()` now return no hardware-tweak candidates (there's no travel to adjust), and the card
+  instead points to Movement Lab for a targeted drill on the same timing asymmetry — both before and after the
+  four gates pass. The gate grid itself (sessions/strafes/gap/overlap) is unchanged; only the recommendation
+  underneath it differs.
+- 17 new tests (domain-model defaults/validation/summary/round-trip, the wooting_suggest gating, the Optimizer
+  copy and mechanical fallback, the Hardware & Settings model/switch-type UI); 233 tests pass.
+
 ## v1.08 — habit & rhythm coaching copy (27 Nov 2026)
 
 - Text only — no layout, color, spacing, or component changes; all v1.07 soft-card styling is unchanged.
