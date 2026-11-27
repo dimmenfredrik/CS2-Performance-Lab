@@ -1,9 +1,13 @@
 # CS2 Performance Lab
 
-A personal, data-driven optimizer for CS2 settings (Wooting 60HE+ actuation / Rapid Trigger and mouse sensitivity). It only recommends settings that your own repeated, recorded measurements support, and it says so when the data can't pick a winner.
+A personal, data-driven optimizer for CS2 settings (keyboard actuation / Rapid Trigger on any Hall Effect or
+standard mechanical keyboard, and mouse sensitivity). It only recommends settings that your own repeated,
+recorded measurements support, and it says so when the data can't pick a winner.
 
-**Status: v1.02 — foundation, strafe monitoring, overlay, hotkeys, sound cues and input checks are built.**
-See `docs/FEASIBILITY.md` for the overall assessment and `docs/OVERLAY_PROPOSAL.md` for the monitoring/overlay plan.
+**Status: v1.08 — strafe monitoring, overlay, hotkeys, sound cues, input checks, Movement Lab, Optimizer,
+Analytics, warmup gate, fast-loop A/B testing, Leetify integration, vendor-agnostic keyboard support and an
+estimated early-shot counter are built.** See `CHANGELOG.md` for the version-by-version detail,
+`docs/FEASIBILITY.md` for the overall assessment and `docs/OVERLAY_PROPOSAL.md` for the monitoring/overlay plan.
 
 ## Install (Windows 11)
 
@@ -33,7 +37,7 @@ On first launch you're taken to **Hardware & Settings** to record your current s
 python -m pytest -q
 ```
 
-77 tests cover the strafe detector, classification, monitoring engine, overlay placement, hotkey parsing, sound files, the physical-check maths, the database guarantees, configuration snapshots/restore, sessions and crash recovery, evidence rules, export, CS2 config detection and an offscreen UI smoke test.
+269 tests cover the strafe detector, classification, monitoring engine, overlay placement, hotkey parsing, sound files, the physical-check maths, the database guarantees, configuration snapshots/restore, sessions and crash recovery, evidence rules, export, CS2 config detection, vendor-agnostic keyboard support, the estimated early-shot counter, and an offscreen UI smoke test.
 
 ## Phase A: counter-strafe monitoring
 
@@ -97,8 +101,13 @@ The standardized movement tests, Aim Lab trainer, scoring, the optimizer and cha
 
 ## Hardware integration — honest summary
 
-- **Wooting:** the official Analog SDK will be used to *measure* key travel (Milestone 3). No public API exists for *writing* actuation/RT settings, so the app tells you what to set in Wootility and logs what you confirm.
-- **OP1 8K V2:** no public API found. The app never changes mouse settings; Milestone 2 adds empirical polling-rate and DPI verification.
+- **Keyboard (Wooting, Razer, SteelSeries, DrunkDeer, any Hall Effect board, or a standard mechanical board):**
+  Hardware & Settings lets you name and select your own keyboard and switch type. No keyboard vendor exposes a
+  public API for *writing* actuation/RT settings, so the app tells you what to set in your own keyboard
+  software and logs what you confirm. A standard mechanical board skips the travel/RT fields entirely and the
+  Optimizer recommends Movement Lab drills instead.
+- **Mouse:** no public API found for any vendor. The app never changes mouse settings; it verifies polling
+  rate and DPI empirically instead.
 - **CS2:** no memory access, injection or input automation. Only practice servers, demos and config files.
 
 ## Project layout
