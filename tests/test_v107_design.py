@@ -160,14 +160,21 @@ def test_optimizer_shows_candidate_preview_before_gates_pass(ctx, qapp):
         add_play(ctx, cid, day, m, 8_000, -9_000, n=400)
     opt = OptimizerPage(ctx)
     assert "4 of 4 gates" not in opt.perkey_card.title.text()
-    text = opt.where_next.text()
-    assert "Average offsets: A → D +8.0 ms, D → A −9.0 ms" in text
-    assert "Wooting settings trim a consistent directional bias" in text
-    assert "drills fix the" in text and "spread between peeks" in text
-    assert "Candidate Wooting profile adjustment (preview — 3 of 4 gates" in text
-    assert "display only — nothing changes in Wootility" in text
-    assert "Try D with Rapid Trigger on, release 0.20 mm, for 3 sessions" in text
-    assert "Try D with actuation 0.70 mm (now 0.80 mm), A unchanged, for 3 sessions" in text
+    assert opt.where_next.text() == ""
+    assert opt.tweak_rows[0].left.isVisibleTo(opt) and opt.tweaks_header.isVisibleTo(opt)
+    header = opt.tweaks_header.text()
+    assert "CANDIDATE TWEAKS" in header and "PREVIEW, 3 OF 4 GATES" in header and "3 SESSIONS EACH" in header
+    ov_row, gap_row = opt.tweak_rows
+    assert ov_row.left.text() == "D → A overlap (−9.0 ms)"
+    assert ov_row.badge.text() == "RT ON · release 0.20 mm"
+    assert ov_row.sess.text() == "3 sess"
+    assert gap_row.left.text() == "A → D gap (+8.0 ms)"
+    assert gap_row.badge.text() == "D 0.70 mm (was 0.80) · A unchanged"
+    assert gap_row.sess.text() == "3 sess"
+    footer = opt.tweaks_footer.text()
+    assert "Save each version in Hardware & Settings" in footer
+    assert "~1–2 ms est. per 0.1 mm" in footer
+    assert "display only — no Wootility write" in footer
 
 
 def test_optimizer_hides_candidate_preview_once_the_real_test_is_ready(ctx, qapp, baseline_config):
@@ -178,7 +185,27 @@ def test_optimizer_hides_candidate_preview_once_the_real_test_is_ready(ctx, qapp
         add_play(ctx, cid, day, m, 15_000, -12_000, n=200)
     opt = OptimizerPage(ctx)
     assert "4 OF 4 GATES" in opt.perkey_card.title.text()
-    assert "Candidate Wooting profile adjustment (preview" not in opt.where_next.text()
+    assert opt.where_next.text() == ""
+    assert opt.tweak_rows[0].left.isVisibleTo(opt) and opt.tweaks_header.isVisibleTo(opt)
+    header = opt.tweaks_header.text()
+    assert "CANDIDATE TWEAKS" in header and "PREVIEW" not in header and "3 SESSIONS EACH" in header
+    ov_row, gap_row = opt.tweak_rows
+    assert ov_row.left.text() == "D → A overlap (−12.0 ms)"
+    assert gap_row.left.text() == "A → D gap (+15.0 ms)"
+    assert gap_row.sess.text() == "3 sess"
+
+
+def test_optimizer_hides_tweaks_block_before_any_data(ctx, qapp):
+    from interface.optimizer import OptimizerPage
+    from domain.models import CS2Config, HardwareConfig, KeyConfig, MouseConfig, WootingConfig
+    key = KeyConfig(actuation_mm=0.4, rapid_trigger=False)
+    hw = HardwareConfig(keyboard=WootingConfig(keys={k: key for k in "WASD"}),
+                        mouse=MouseConfig(dpi=800, polling_hz=1000), cs2=CS2Config(sensitivity=1.0))
+    ctx.configs.save_and_set_current(hw, "Base")
+    opt = OptimizerPage(ctx)
+    assert not opt.tweaks_header.isVisibleTo(opt)
+    assert not opt.tweak_rows[0].left.isVisibleTo(opt)
+    assert "Not enough strafes yet" in opt.where.text()
 
 
 def test_optimizer_and_analytics_render_with_data(ctx, qapp, baseline_config):

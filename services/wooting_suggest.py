@@ -53,6 +53,7 @@ class Experiment:
     test: str           # e.g. "Try D with RT release 0.20 mm (now 0.40 mm) for 3 sessions."
     why: str            # the physics, one sentence
     alternative: str = ""
+    compact: str = ""   # the same change, as a short badge: "RT ON · release 0.20 mm" / "D 0.70 mm (was 0.80) · A unchanged"
 
 
 @dataclass
@@ -182,31 +183,38 @@ def experiments(late_dir: str, early_dir: str, late_ms: float, early_ms: float, 
     k = keys[x]
     if k.rapid_trigger and k.rt_release_mm is not None:
         new = _clamp(k.rt_release_mm - RT_RELEASE_STEP_MM)
-        test = (f"Try {x} with RT release {_mm(new)} (now {_mm(k.rt_release_mm)}), {y} unchanged, "
-                f"for {TEST_SESSIONS} sessions.") if new < k.rt_release_mm else (
-                f"{x}'s RT release is already at the minimum ({_mm(k.rt_release_mm)}); this one is finger timing.")
+        if new < k.rt_release_mm:
+            test = f"Try {x} with RT release {_mm(new)} (now {_mm(k.rt_release_mm)}), {y} unchanged, for {TEST_SESSIONS} sessions."
+            compact = f"RT release {_mm(new)} (was {k.rt_release_mm:.2f})"
+        else:
+            test = f"{x}'s RT release is already at the minimum ({_mm(k.rt_release_mm)}); this one is finger timing."
+            compact = f"{x} RT release at min ({_mm(k.rt_release_mm)})"
     else:
         test = (f"Rapid Trigger is off on {x}, so it releases only when it rises past {_mm(k.actuation_mm)}. "
                 f"Try {x} with Rapid Trigger on, release {_mm(_clamp(RT_RELEASE_STEP_MM))}, for {TEST_SESSIONS} sessions.")
+        compact = f"RT ON · release {_mm(_clamp(RT_RELEASE_STEP_MM))}"
     out.append(Experiment(
         title=f"{x} → {y} is {abs(late_ms):.1f} ms late (overlap)",
-        test=test,
+        test=test, compact=compact,
         why=f"{x} is still registered down when {y} goes down; a shorter release distance makes {x} let go sooner."))
 
     # Gap: the incoming key's press registers too late after the outgoing key's release.
     x, y = NAMES[early_dir]
     ky, kx = keys[y], keys[x]
     new = _clamp(ky.actuation_mm - ACTUATION_STEP_MM)
-    test = (f"Try {y} with actuation {_mm(new)} (now {_mm(ky.actuation_mm)}), {x} unchanged, "
-            f"for {TEST_SESSIONS} sessions.") if new < ky.actuation_mm else (
-            f"{y}'s actuation is already at the minimum ({_mm(ky.actuation_mm)}).")
+    if new < ky.actuation_mm:
+        test = f"Try {y} with actuation {_mm(new)} (now {_mm(ky.actuation_mm)}), {x} unchanged, for {TEST_SESSIONS} sessions."
+        compact = f"{y} {_mm(new)} (was {ky.actuation_mm:.2f}) · {x} unchanged"
+    else:
+        test = f"{y}'s actuation is already at the minimum ({_mm(ky.actuation_mm)})."
+        compact = f"{y} actuation at min ({_mm(ky.actuation_mm)})"
     alt = ""
     if kx.rapid_trigger and kx.rt_release_mm is not None:
         alt = (f"Alternative: {x} with RT release {_mm(_clamp(kx.rt_release_mm + ALT_RELEASE_STEP_MM))} "
                f"(now {_mm(kx.rt_release_mm)}), so {x} lets go slightly later.")
     out.append(Experiment(
         title=f"{x} → {y} is {abs(early_ms):.1f} ms early (gap)",
-        test=test, alternative=alt,
+        test=test, alternative=alt, compact=compact,
         why=f"Neither key is down between {x} letting go and {y} registering; a shallower actuation makes {y} register sooner."))
     return out
 

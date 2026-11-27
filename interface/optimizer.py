@@ -29,6 +29,27 @@ def _mark(ok: bool):
     return lb
 
 
+class _TweakRow:
+    """One candidate-tweak row: the direction/kind/offset on the left, the exact value to try in the
+    middle, the session count on the right. Both the test-ready and the preview state fill the same two
+    rows (always [overlap row, gap row]) from services.wooting_suggest's Experiment list."""
+
+    def __init__(self):
+        self.left = ds.t("", BODY - 1, T2, wrap=True)
+        self.badge = ds.t("", BODY - 1, MINT, 600)
+        self.sess = ds.t("", MICRO, T3, 600)
+        self.layout = ds.box("h", S2, (0, 0, 0, 0), (self.left, 1), self.badge, self.sess)
+
+    def set(self, left: str, badge: str, sess: str) -> None:
+        self.left.setText(left)
+        self.badge.setText(badge)
+        self.sess.setText(sess)
+
+    def set_visible(self, visible: bool) -> None:
+        for w in (self.left, self.badge, self.sess):
+            w.setVisible(visible)
+
+
 class _GateCell:
     def __init__(self, title: str, widget):
         self.mark = ds.t("", BODY - 1, T3, 700)
@@ -83,6 +104,14 @@ class OptimizerPage(Page):
         self.where_next = ds.t("", BODY - 1, T3, wrap=True)
         for w in (self.where, self.where_line, self.where_next):
             left.addWidget(w)
+        self.tweaks_header = ds.micro("")
+        self.tweak_rows = [_TweakRow(), _TweakRow()]
+        self.tweaks_footer = ds.t("", MICRO + 1, T3, wrap=True)
+        left.addWidget(self.tweaks_header)
+        for row in self.tweak_rows:
+            left.addLayout(row.layout)
+        left.addWidget(self.tweaks_footer)
+        self._show_tweaks(False)
         left.addStretch(1)
         body.addLayout(left, 4)
         body.addWidget(ds.vline())
@@ -103,6 +132,22 @@ class OptimizerPage(Page):
         grid.addWidget(self.agree, 2, 0, 1, 2)
         body.addLayout(grid, 5)
         self.add(card)
+
+    def _show_tweaks(self, visible: bool) -> None:
+        self.tweaks_header.setVisible(visible)
+        self.tweaks_footer.setVisible(visible)
+        for row in self.tweak_rows:
+            row.set_visible(visible)
+
+    def _fill_tweak_rows(self, experiments: list, g: dict) -> None:
+        """experiments is always [overlap experiment, gap experiment] (services.wooting_suggest.experiments'
+        fixed order); the left-side direction/offset labels come from the same gate_values() numbers the
+        gate cells use, so the two stay in step whichever state (test-ready or preview) filled them."""
+        from services import wooting_suggest as W
+        sess = f"{W.TEST_SESSIONS} sess"
+        overlap, gap = experiments[0], experiments[1]
+        self.tweak_rows[0].set(f"{g['ov_dir']} overlap ({ds.signed(g['ov_ms'])} ms)", overlap.compact, sess)
+        self.tweak_rows[1].set(f"{g['gap_dir']} gap ({ds.signed(g['gap_ms'])} ms)", gap.compact, sess)
 
     # ---- 2 · setup evidence -------------------------------------------------------
     def _build_evidence(self) -> None:
@@ -201,21 +246,30 @@ class OptimizerPage(Page):
             self.where_line.setText(f"A → D {ds.signed(ad)} ms, D → A {ds.signed(da)} ms across your "
                                     f"{pooled['n_sessions']} play session{'' if pooled['n_sessions'] == 1 else 's'} "
                                     "on this setup.")
-        spread_ms = pooled.get("spread_ms")
         if a.experiments:
-            self.where_next.setText(" ".join(e.test for e in a.experiments) + " " + W.EXPECTATION)
+            self.where_next.setText("")
+            self._show_tweaks(True)
+            ds.set_micro(self.tweaks_header, f"Candidate tweaks · try 1 change at a time ({W.TEST_SESSIONS} sessions each)")
+            self._fill_tweak_rows(a.experiments, g)
+            self.tweaks_footer.setText("Save each version in Hardware & Settings · ~1–2 ms est. per 0.1 mm · "
+                                       "display only — no Wootility write")
         elif ad is not None and da is not None:
-            spread_bit = f"~{spread_ms:.0f} ms" if spread_ms is not None else "the"
-            reminder = (f"Average offsets: A → D {ds.signed(ad)} ms, D → A {ds.signed(da)} ms. Wooting settings "
-                       f"trim a consistent directional bias like this; drills fix the {spread_bit} spread between "
-                       "peeks.")
             preview = W.preview_experiments(ad, da, current.config)
             if preview:
-                preview_bits = " ".join(e.test for e in preview)
-                reminder += (f" Candidate Wooting profile adjustment (preview — {met} of 4 gates, display only — "
-                            f"nothing changes in Wootility): {preview_bits}")
-            self.where_next.setText(reminder)
+                self.where_next.setText("")
+                self._show_tweaks(True)
+                ds.set_micro(self.tweaks_header, f"Candidate tweaks · preview, {met} of 4 gates · try 1 change at a "
+                                           f"time ({W.TEST_SESSIONS} sessions each)")
+                self._fill_tweak_rows(preview, g)
+                self.tweaks_footer.setText("Save each version in Hardware & Settings · ~1–2 ms est. per 0.1 mm · "
+                                           "display only — no Wootility write")
+            else:
+                self._show_tweaks(False)
+                self.where_next.setText(f"Average offsets: A → D {ds.signed(ad)} ms, D → A {ds.signed(da)} ms. "
+                                        "A candidate Wooting adjustment will show here once a hardware profile "
+                                        "is saved.")
         else:
+            self._show_tweaks(False)
             self.where_next.setText("When every gate passes it proposes one change — actuation for a gap, Rapid Trigger "
                                     f"release for an overlap — to test for {W.TEST_SESSIONS} sessions. Nothing is "
                                     "proposed before that.")

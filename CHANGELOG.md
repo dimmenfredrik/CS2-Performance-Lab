@@ -27,6 +27,12 @@ upgraded; a backup is made automatically before every upgrade.
   raw spread sits just under the 40 ms cutoff. 206 tests pass.
 - Version string bumped to 1.08 (was left at 1.07 in the first v1.08 package; window title and Quit button now
   read correctly).
+- Optimizer, per-key test card, left column only (an explicit exception to "text only" above, requested
+  separately): the long recommendation paragraph is replaced by a compact "CANDIDATE TWEAKS" block — a muted
+  header, the two rows (overlap / gap, each with its exact value and "3 sess"), and a single muted footer line.
+  Drives both the test-ready state (`a.experiments`) and the pre-gate preview (`preview_experiments`) off the
+  same `Experiment.compact` field (new); the gate grid, Setup evidence, Tests run, and every other screen are
+  untouched. 207 tests pass.
 
 ## v1.07 update 11 — soft grouped style everywhere (27 Nov 2026)
 
