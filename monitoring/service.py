@@ -51,6 +51,12 @@ class MonitorService(QObject):
         self.last_error = ""
         self.session_id: Optional[int] = None
         self._session_is_auto = False
+        # Optional source of "may I record right now?": True / False, or None = unknown (record as before).
+        # Set to the Game State Integration service, so strafes count only while alive and playing.
+        self.recording_gate: Optional[Callable[[], Optional[bool]]] = None
+        self.skipped_not_playing = 0
+        # (context, game_mode, map_name) for automatically opened sessions; updated from game state.
+        self._game: tuple[str, Optional[str], Optional[str]] = ("free_play", None, None)
         self._buffer: list[tuple] = []
         self._anchor: Optional[tuple[float, int]] = None  # (wall ms, monotonic µs) at the same instant
         self._selftest_events: Optional[list[tuple[bool, int]]] = None
@@ -145,6 +151,15 @@ class MonitorService(QObject):
             self._record(tr)
 
     def _record(self, tr: Transition) -> None:
+        if self.recording_gate is not None:
+            try:
+                allowed = self.recording_gate()
+            except Exception:
+                log.exception("Recording gate failed; recording anyway")
+                allowed = None
+            if allowed is False:  # dead, spectating, in a menu, typing or in buy time
+                self.skipped_not_playing += 1
+                return
         try:
             sid = self._ensure_session()
         except Exception as e:
@@ -166,12 +181,29 @@ class MonitorService(QObject):
             self.session_id, self._session_is_auto = active["id"], bool(active["auto_created"])
         else:
             # Created only when the first strafe arrives, so idle monitoring leaves no empty sessions.
+            context, mode, map_name = self._game
+            notes = f"Automatic: {mode} on {map_name}" if map_name else "Free monitoring"
             self.session_id = self.ctx.sessions.start(
-                self.ctx.configs.current_id(), stage="unassigned", notes="Free monitoring",
-                context="free_play", auto_created=True)
+                self.ctx.configs.current_id(), stage="unassigned", notes=notes,
+                context=context, auto_created=True, game_mode=mode, map_name=map_name)
             self._session_is_auto = True
             self.state_changed.emit()
         return self.session_id
+
+    def set_game_context(self, context: Optional[str], mode: Optional[str], map_name: Optional[str]) -> None:
+        """What CS2 says is being played. A change of mode, map or warmup/live closes the automatic
+        session, so the next strafe opens one labelled correctly. Sessions the user started are left alone.
+        context None (main menu) changes nothing: the next game decides."""
+        if context is None:
+            return
+        new = (context, mode, map_name)
+        if new == self._game:
+            return
+        self._game = new
+        if self.session_id is not None and self._session_is_auto:
+            self.flush()
+            self._end_auto_session()
+            self.state_changed.emit()
 
     def _end_auto_session(self) -> None:
         if self.session_id is not None and self._session_is_auto:
@@ -232,6 +264,9 @@ class MonitorService(QObject):
     def run_selftest(self) -> None:
         """Measure capture timing accuracy. Result arrives through selftest_finished."""
         if self._selftest_events is not None:
+            return
+        if not selftest.ENABLED:
+            self.selftest_finished.emit({"n_sent": 0, "n_matched": 0, "note": selftest.DISABLED_REASON})
             return
         if selftest.cs2_is_running():
             self.selftest_finished.emit({"n_sent": 0, "n_matched": 0, "note":

@@ -1,30 +1,34 @@
-"""Movement Lab — 3-state counter-strafe monitor (v1.04).
+"""Movement Lab (v1.07): counter-strafe telemetry, one focal point — the timing verdict split by direction.
 
-Flow: Ready → Active → Review
+Shows what the keyboard capture recorded, with no setup screens: sessions open
+by themselves while CS2 runs (Game State Integration labels them), and a
+session can still be started by hand from the header bar.
 
-Ready      Pick session type, see your current config, hit Start.
-Active     Live key indicators and transition counter while you play.
-           All advanced controls are behind a gear button.
-Review     Stats summary, one finding, one suggestion, then Done.
+  Header    session picker (unfolds from its edge), the setup that produced the numbers, live A/D keys
+  Verdict   A → D and D → A medians, every matching drill (services/movement_drill.py), the −16…+16 ms
+            ruler with the other sessions on this setup as faint ticks, and the all-switch numbers
+  Below     the release-to-press distribution, the per-key Wooting test gates, quiet tool buttons
 
-The monitoring machinery (key capture, classifier, store) is unchanged.
-This module only reorganises the UI around the new flow.
+Classifier settings and the physical input check open from the quiet buttons at the bottom.
+Nothing here changes how strafes are captured or stored.
 """
 from __future__ import annotations
 
-import time
 from typing import Optional
 
-import pyqtgraph as pg
-from PySide6.QtCore import Qt, QTimer
+import numpy as np
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-    QHBoxLayout, QLabel, QMessageBox, QPushButton, QSizePolicy,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
-from interface import theme
-from interface.widgets.common import Card, ChartCard, StatCard, badge, drop_widget, label, row_of
+from interface import ds, theme
+from interface.ds import (BODY, DUSK_TEXT, GAP_TEXT, MICRO, MINT, OVERLAP_TEXT, S1, S2, S3, S4, S5, SAFFRON, T1, T2,
+                          T3, TOMATO)
+from interface.setup_text import chip_line
+from interface.widgets.common import Collapsible, Page, fill_table, label, make_table, short_time
+from interface.widgets.instruments import CalmHistogram, Meter, Threshold, TimingRuler
 from monitoring import selftest, validation
 from monitoring.classify import (
     EARLY, IGNORED, LATE, PERFECT, PRESET_REFERENCE, PRESET_SYMMETRIC,
@@ -32,10 +36,13 @@ from monitoring.classify import (
 )
 from monitoring.service import MonitorService
 from services.context import AppContext
-from services.insight_service import SessionReview, review_session
-from services.session_service import CONTEXT_META
 
 CLASS_COLOR = {PERFECT: theme.GOOD, LATE: theme.BAD, EARLY: theme.WARN, IGNORED: theme.NEUTRAL}
+HIST_RANGE_MS = 45     # distribution shows -45..+45 ms; anything beyond is counted, not drawn
+HIST_BIN_MS = 3        # 30 bins; edges fall on 0, so overlap and gap never share a bar
+SLIGHT_MS = 5.0        # "slight gap / slight overlap" below this distance from 0
+CONTEXT_LABELS = {"match": "Match", "deathmatch": "Deathmatch", "warmup": "Warmup", "drill": "Drill",
+                  "baseline": "Baseline", "free_play": "Free play", "unspecified": "Session"}
 
 
 # ── small helpers ─────────────────────────────────────────────────────────────
@@ -44,9 +51,49 @@ def _fmt(v: Optional[float], suffix: str = "", digits: int = 1) -> str:
     return "—" if v is None else f"{v:.{digits}f}{suffix}"
 
 
+def _timing(ms: Optional[float], cfg: ClassifierConfig) -> str:
+    """A median in words: 'on target' inside the perfect tolerance, else 'x ms early' (gap) / 'x ms late' (overlap)."""
+    if ms is None:
+        return "—"
+    if classify(int(round(ms * 1000)), cfg) == PERFECT:
+        return "on target"
+    return f"{abs(ms):.1f} ms {'early' if ms > 0 else 'late'}"
+
+
+def _summary_html(overall: Optional[float], ad: Optional[float], da: Optional[float], cfg: ClassifierConfig) -> str:
+    """One plain-English line for the selected session, built only from its medians."""
+    if overall is None:
+        return ""
+    words = _timing(overall, cfg)
+    if words == "on target":
+        head = "Overall you are <b>on target</b>"
+    else:
+        kind = "gap" if overall > 0 else "overlap"
+        size = "slight " if abs(overall) < SLIGHT_MS else ""
+        head = f"Overall you are <b>{words}</b> ({size}{kind})"
+    parts = [f"<b>{name}</b> is typically <b>{_timing(v, cfg)}</b>" for name, v in (("A → D", ad), ("D → A", da))
+             if v is not None]
+    if len(parts) == 2:
+        return f"{head}: {parts[0]}, while {parts[1]}."
+    return f"{head}: {parts[0]}." if parts else f"{head}."
+
+
 def _describe_offset(offset_us: int) -> str:
     ms = abs(offset_us) / 1000
     return f"{ms:.1f} ms {'overlap' if offset_us < 0 else 'gap'}"
+
+
+def _status_for(ms: Optional[float], cfg: ClassifierConfig) -> tuple[str, str]:
+    """Folder-tab status for a median: on target = mint, gap (early) = saffron,
+    slight overlap = saffron, larger overlap = tomato. Returns (status, words)."""
+    if ms is None:
+        return "neutral", "no data"
+    words = _timing(ms, cfg)
+    if words == "on target":
+        return "good", words
+    if ms > 0:
+        return "warn", words
+    return ("warn" if abs(ms) < SLIGHT_MS else "bad"), words
 
 
 def _raw_note(result: dict) -> str:
@@ -56,82 +103,16 @@ def _raw_note(result: dict) -> str:
 
 # ── key pill ──────────────────────────────────────────────────────────────────
 
-class _KeyPill(QLabel):
-    def __init__(self, text: str):
-        super().__init__(text)
-        self.setAlignment(Qt.AlignCenter)
-        self.setFixedSize(52, 52)
-        self.set_down(False)
+class _KeyPill(ds.Keycap):
+    """Live A/D indicator drawn as a keycap; lights up mint while held."""
+
+    def __init__(self, text: str, size: int = 30):
+        super().__init__(text, "", None, size=size)
 
     def set_down(self, down: bool) -> None:
-        bg = theme.ACCENT if down else theme.SURFACE
-        fg = "#04121c" if down else theme.TEXT_DIM
-        brd = theme.ACCENT if down else theme.BORDER
-        self.setStyleSheet(
-            f"background:{bg}; color:{fg}; border:1px solid {brd};"
-            "border-radius:8px; font-size:14pt; font-weight:700;"
-        )
+        self.set_state(down=down)
 
 
-# ── session type card ─────────────────────────────────────────────────────────
-
-class _TypeCard(QWidget):
-    """Selectable session-type card for the Ready state."""
-
-    def __init__(self, context_key: str):
-        super().__init__()
-        meta = CONTEXT_META[context_key]
-        self._key = context_key
-        self._selected = False
-
-        self.setFixedHeight(110)
-        self.setCursor(Qt.PointingHandCursor)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(4)
-
-        top = QHBoxLayout()
-        self._dot = QLabel("●")
-        self._dot.setFixedWidth(12)
-        self._dot.setStyleSheet(f"color: {theme.NEUTRAL}; font-size: 9pt;")
-        self._name = QLabel(meta["label"])
-        self._name.setStyleSheet(f"font-size: 11pt; font-weight: 700; color: {theme.TEXT};")
-        top.addWidget(self._dot)
-        top.addWidget(self._name)
-        top.addStretch(1)
-        layout.addLayout(top)
-
-        desc = QLabel(meta["description"])
-        desc.setWordWrap(True)
-        desc.setStyleSheet(f"font-size: 9pt; color: {theme.TEXT_DIM};")
-        layout.addWidget(desc)
-
-        self._set_style(False)
-
-    @property
-    def context_key(self) -> str:
-        return self._key
-
-    def set_selected(self, sel: bool) -> None:
-        self._selected = sel
-        self._set_style(sel)
-        dot_color = {
-            "baseline": theme.ACCENT,
-            "deathmatch": theme.GOOD,
-            "warmup": theme.WARN,
-        }.get(self._key, theme.NEUTRAL)
-        self._dot.setStyleSheet(f"color: {dot_color if sel else theme.NEUTRAL}; font-size: 9pt;")
-
-    def _set_style(self, sel: bool) -> None:
-        brd = theme.ACCENT if sel else theme.BORDER
-        self.setStyleSheet(
-            f"QWidget {{ background: {theme.SURFACE}; border: 1px solid {brd};"
-            "border-radius: 10px; }}"
-        )
-
-    def mousePressEvent(self, _event) -> None:  # noqa: N802
-        self.parent()._on_type_clicked(self._key)  # type: ignore[attr-defined]
 
 
 # ── advanced / gear dialog ────────────────────────────────────────────────────
@@ -142,54 +123,63 @@ class _GearDialog(QDialog):
     def __init__(self, monitor: MonitorService, parent: QWidget):
         super().__init__(parent)
         self.monitor = monitor
-        self.setWindowTitle("Advanced settings")
-        self.setMinimumWidth(500)
+        self.setWindowTitle("Classifier and input checks")
+        self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
-        layout.setSpacing(12)
+        layout.setContentsMargins(S4, S4, S4, S4)
+        layout.setSpacing(S3)
 
-        # Classifier
-        layout.addWidget(label("Classifier settings", "SectionTitle"))
+        # 1 · classifier — one soft grouped card
+        layout.addWidget(ds.micro("Classifier"))
+        cls_card = ds.DCard(pad=S3, spacing=S2)
         form = QFormLayout()
+        form.setHorizontalSpacing(S3)
+        form.setVerticalSpacing(S2)
         self.preset = QComboBox()
         self.preset.addItem("Symmetric tolerance", PRESET_SYMMETRIC)
         self.preset.addItem("Reference tool rules", PRESET_REFERENCE)
-        form.addRow("Mode:", self.preset)
+        form.addRow(ds.t("Mode", BODY - 1, T2), self.preset)
         self.tol = QDoubleSpinBox()
         self.tol.setRange(0.5, 10.0)
         self.tol.setSingleStep(0.5)
         self.tol.setSuffix(" ms")
-        form.addRow("Tolerance (symmetric):", self.tol)
+        form.addRow(ds.t("Tolerance (symmetric)", BODY - 1, T2), self.tol)
         self.cut = QDoubleSpinBox()
         self.cut.setRange(50, 500)
         self.cut.setSingleStep(10)
         self.cut.setSuffix(" ms")
-        form.addRow("Slow-strafe cut-off:", self.cut)
-        layout.addLayout(form)
+        form.addRow(ds.t("Slow-strafe cut-off", BODY - 1, T2), self.cut)
+        cls_card.body.addLayout(form)
         apply_btn = QPushButton("Apply")
+        apply_btn.setObjectName("Primary")
         apply_btn.clicked.connect(self._apply)
-        layout.addWidget(apply_btn)
+        cls_card.body.addLayout(ds.box("h", 0, (0, 0, 0, 0), "stretch", apply_btn))
+        layout.addWidget(cls_card)
 
-        layout.addWidget(label("Measurement accuracy", "SectionTitle"))
-
-        # Physical input check
-        layout.addWidget(label(
-            "Physical input check — drum on W, A, S, D for 30 s to measure capture timing precision.",
-            "Dim", wrap=True))
-        self.validation_lbl = label("", wrap=True)
-        layout.addWidget(self.validation_lbl)
-        self.validation_btn = QPushButton("Start 30-second physical input check")
+        # 2 · measurement accuracy — one card, two rows split by a hairline
+        layout.addWidget(ds.micro("Measurement accuracy"))
+        acc = ds.DCard(pad=S3, spacing=S2)
+        acc.body.addWidget(ds.t("Physical input check", BODY, T1, 600))
+        acc.body.addWidget(ds.t("Drum on W, A, S, D for 30 s to measure capture timing precision.", BODY - 1, T3,
+                                wrap=True))
+        self.validation_lbl = ds.t("", BODY - 1, T2, wrap=True)
+        acc.body.addWidget(self.validation_lbl)
+        self.validation_btn = ds.QuietButton("check", "Start 30-second physical input check")
         self.validation_btn.clicked.connect(self._run_validation)
-        layout.addWidget(self.validation_btn)
-
-        # Software timing check
-        layout.addWidget(label(
-            "Software timing check — measures this application's own timing error (not your keyboard). "
-            "Takes ~5 s, will not run while CS2 is open.", "Dim", wrap=True))
-        self.accuracy_lbl = label("", wrap=True)
-        layout.addWidget(self.accuracy_lbl)
-        self.selftest_btn = QPushButton("Run software timing check")
+        acc.body.addWidget(self.validation_btn, 0, Qt.AlignLeft)
+        acc.body.addSpacing(S1)
+        acc.body.addWidget(ds.hline())
+        acc.body.addSpacing(S1)
+        acc.body.addWidget(ds.t("Software timing check", BODY, T1, 600))
+        acc.body.addWidget(ds.t("Measures this application's own timing error (not your keyboard). Takes ~5 s, "
+                                "will not run while CS2 is open.", BODY - 1, T3, wrap=True))
+        self.accuracy_lbl = ds.t("", BODY - 1, T2, wrap=True)
+        acc.body.addWidget(self.accuracy_lbl)
+        self.selftest_btn = ds.QuietButton("routine", "Run software timing check")
         self.selftest_btn.clicked.connect(self._run_selftest)
-        layout.addWidget(self.selftest_btn)
+        acc.body.addWidget(self.selftest_btn, 0, Qt.AlignLeft)
+        layout.addWidget(acc)
+        ds.soften(self.validation_btn, self.selftest_btn)
 
         close_btn = QDialogButtonBox(QDialogButtonBox.Close)
         close_btn.rejected.connect(self.reject)
@@ -206,7 +196,9 @@ class _GearDialog(QDialog):
         self.cut.setValue(cfg.cutoff_us / 1000)
         self.tol.setEnabled(cfg.preset == PRESET_SYMMETRIC)
         avail = self.monitor.available()
-        self.selftest_btn.setEnabled(avail)
+        self.selftest_btn.setEnabled(avail and selftest.ENABLED)
+        if not selftest.ENABLED:
+            self.selftest_btn.setToolTip(selftest.DISABLED_REASON)
         self.validation_btn.setEnabled(avail and self.monitor._validation is None)
         self.accuracy_lbl.setText(selftest.describe(self.monitor.store.last_selftest()))
         self.validation_lbl.setText(validation.describe(self.monitor.store.last_validation()))
@@ -241,538 +233,581 @@ class _GearDialog(QDialog):
         self.validation_lbl.setText(validation.describe(result) + _raw_note(result))
 
 
-# ── ready panel ───────────────────────────────────────────────────────────────
 
-class _ReadyPanel(QWidget):
-    def __init__(self, ctx: AppContext, monitor: MonitorService, parent: "MovementLabPage"):
+# ── page ──────────────────────────────────────────────────────────────────────
+
+DIR_NAME = {"AD": "A → D", "DA": "D → A"}
+GHOST_SESSIONS = 8            # faint ticks: the newest other sessions on this setup
+GHOST_MIN_STRAFES = 100
+
+
+def _dir_words(ms: Optional[float], cfg: ClassifierConfig, key: str) -> tuple[str, str]:
+    """(colour, words) for one direction's median: gap = the incoming key pressed late, overlap = the
+    outgoing key lifted late."""
+    if ms is None:
+        return T3, "no switches"
+    out_key, in_key = key[0], key[1]
+    if classify(int(round(ms * 1000)), cfg) == PERFECT:
+        return MINT, "on target"
+    if ms > 0:
+        return SAFFRON, f"gap — {in_key} pressed late"
+    return TOMATO, f"overlap — {out_key} lifted late"
+
+
+def _banner_headline(ms: Optional[float], cfg: ClassifierConfig) -> str:
+    if ms is None:
+        return "No strafes yet"
+    if abs(ms) * 1000 <= cfg.tolerance_us:
+        return "On target — clean counter-strafes"
+    return "Leaning early — gaps between your keys" if ms > 0 else "Leaning late — your keys overlap"
+
+
+class _DirectionReadout(QWidget):
+    """One direction: keycaps (released → pressed), its status words, the median as the hero number."""
+
+    def __init__(self, key: str):
         super().__init__()
-        self._ctx = ctx
-        self._monitor = monitor
-        self._page = parent
-        self._selected = "baseline"
-        self._type_cards: dict[str, _TypeCard] = {}
-        self._build()
+        self.key = key
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(S1)
+        v.setSpacing(S2)
+        self.dot = ds.Dot(T3, 7)       # kept for older callers; the status reads as a capsule now
+        self.dot.hide()
+        self.words = QLabel("")
+        v.addLayout(ds.box("h", S1, (0, 0, 0, 0), ds.Keycap(key[0], "", None, 28), ds.t("→", MICRO, T3),
+                           ds.Keycap(key[1], "", None, 28), S2, self.words, "stretch"))
+        self.number = ds.t("—", 40, T1, 800)
+        v.addLayout(ds.box("h", S2, (0, S1, 0, 0), self.number,
+                           ds.t("ms median", BODY - 1, ds.FAINT, 500), "stretch"))
+        self.sub = ds.t("", MICRO + 1, ds.FAINT, mono=True)
+        v.addWidget(self.sub)
+        self.setToolTip(f"{key[0]} released → {key[1]} pressed. Negative = both keys down at once (overlap).")
 
-    def _build(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 16, 28, 24)
-        layout.setSpacing(0)
-
-        # Push content to vertical centre
-        layout.addStretch(1)
-
-        # Header row: title + gear button
-        hdr = QHBoxLayout()
-        hdr.addWidget(label("Choose session type", "PageTitle"))
-        hdr.addStretch(1)
-        gear = QPushButton("⚙")
-        gear.setFixedSize(34, 34)
-        gear.setToolTip("Advanced settings & accuracy checks")
-        gear.setStyleSheet(
-            f"QPushButton {{ background: {theme.SURFACE}; color: {theme.TEXT_DIM}; "
-            f"border: 1px solid {theme.BORDER}; border-radius: 7px; font-size: 14pt; }}"
-            f"QPushButton:hover {{ color: {theme.TEXT}; border-color: {theme.ACCENT}; }}"
-        )
-        gear.clicked.connect(lambda: _GearDialog(self._monitor, self).exec())
-        hdr.addWidget(gear)
-        layout.addLayout(hdr)
-
-        layout.addSpacing(12)
-
-        # 3 session type cards
-        type_row = QHBoxLayout()
-        type_row.setSpacing(10)
-        for key in ("baseline", "deathmatch", "warmup"):
-            card = _TypeCard(key)
-            self._type_cards[key] = card
-            type_row.addWidget(card)
-        layout.addLayout(type_row)
-        self._type_cards["baseline"].set_selected(True)
-
-        layout.addSpacing(16)
-
-        # Config summary — simple one-liner, no card box
-        self._config_lbl = QLabel("—")
-        self._config_lbl.setAlignment(Qt.AlignCenter)
-        self._config_lbl.setStyleSheet(f"color: {theme.TEXT_DIM}; font-size: 9.5pt;")
-        layout.addWidget(self._config_lbl)
-
-        layout.addSpacing(20)
-
-        # Big, prominent Start button
-        self._start_btn = QPushButton("▶  Start session")
-        self._start_btn.setObjectName("Primary")
-        self._start_btn.setFixedHeight(54)
-        self._start_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self._start_btn.setStyleSheet(
-            f"QPushButton {{ font-size: 12pt; font-weight: 700; "
-            f"background: {theme.ACCENT}; color: #04121c; border: none; border-radius: 10px; }}"
-            f"QPushButton:hover {{ background: #5fc8ff; }}"
-            f"QPushButton:disabled {{ background: {theme.SURFACE}; color: {theme.TEXT_DIM}; border: 1px solid {theme.BORDER}; }}"
-        )
-        self._start_btn.clicked.connect(self._on_start)
-        layout.addWidget(self._start_btn)
-
-        # Push from bottom
-        layout.addStretch(1)
-
-    def _on_type_clicked(self, key: str) -> None:
-        self._selected = key
-        for k, card in self._type_cards.items():
-            card.set_selected(k == key)
-
-    def _on_start(self) -> None:
-        self._page._start_session(self._selected)
-
-    def refresh(self) -> None:
-        c = self._ctx.configs.current()
-        if c:
-            self._config_lbl.setText(f"Current config: {c.config.keyboard.summary()}")
-        else:
-            self._config_lbl.setText("No hardware config set — add one in Hardware & Settings")
-        self._start_btn.setEnabled(self._monitor.available() and self._ctx.configs.current_id() is not None)
-
-
-# ── active panel ──────────────────────────────────────────────────────────────
-
-class _ActivePanel(QWidget):
-    def __init__(self, ctx: AppContext, monitor: MonitorService, parent: "MovementLabPage"):
-        super().__init__()
-        self._ctx = ctx
-        self._monitor = monitor
-        self._page = parent
-        self._last_offset: Optional[tuple[int, str]] = None
-        self._build()
-
-    def _build(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 22, 28, 20)
-        layout.setSpacing(16)
-
-        # Header: session type badge + recording dot
-        hdr = QHBoxLayout()
-        hdr.addWidget(label("Movement Lab", "PageTitle"))
-        hdr.addStretch(1)
-        self._type_badge = QLabel("")
-        self._type_badge.setObjectName("Badge")
-        self._type_badge.setStyleSheet(f"background: rgba(76,194,255,0.14); color: {theme.ACCENT}; "
-                                        "border: 1px solid rgba(76,194,255,0.45); border-radius:9px; "
-                                        "padding:2px 9px; font-size:8.5pt; font-weight:600;")
-        hdr.addWidget(self._type_badge)
-        self._rec_dot = QLabel("● REC")
-        self._rec_dot.setStyleSheet(f"color: {theme.BAD}; font-size: 9pt; font-weight: 600;")
-        hdr.addWidget(self._rec_dot)
-        layout.addLayout(hdr)
-
-        # Big live stats row
-        stats_row = QHBoxLayout()
-        stats_row.setSpacing(10)
-        self._count_card = StatCard("Transitions")
-        self._offset_card = StatCard("Latest offset")
-        self._direction_card = StatCard("Direction")
-        for c in (self._count_card, self._offset_card, self._direction_card):
-            stats_row.addWidget(c, 1)
-        layout.addLayout(stats_row)
-
-        # Key pills
-        keys_card = Card()
-        keys_card.body.addWidget(label("Current keys", "CardLabel"))
-        keys_row = QHBoxLayout()
-        keys_row.addStretch(1)
-        self._pill_a = _KeyPill("A")
-        self._pill_d = _KeyPill("D")
-        keys_row.addWidget(self._pill_a)
-        keys_row.addWidget(self._pill_d)
-        keys_row.addStretch(1)
-        keys_card.body.addLayout(keys_row)
-        layout.addWidget(keys_card)
-
-        # Scatter chart
-        chart_card = Card()
-        chart_card.body.addWidget(label("Offset history (this session)", "CardLabel"))
-        self._plot = pg.PlotWidget()
-        self._plot.setFixedHeight(130)
-        self._plot.setMouseEnabled(x=False, y=False)
-        self._plot.getAxis("left").setLabel("ms")
-        self._plot.getAxis("bottom").setLabel("strafes")
-        self._scatter = pg.ScatterPlotItem(size=5, pen=None)
-        self._plot.addItem(self._scatter)
-        self._band = pg.LinearRegionItem(
-            values=(-1.0, 1.0),
-            orientation="horizontal",
-            movable=False,
-            brush=pg.mkBrush(76, 194, 255, 20),
-            pen=pg.mkPen(theme.ACCENT, width=1, style=Qt.DashLine),
-        )
-        self._plot.addItem(self._band)
-        chart_card.body.addWidget(self._plot)
-        layout.addWidget(chart_card)
-
-        layout.addStretch(1)
-
-        # Bottom action bar
-        bar = QHBoxLayout()
-        self._stop_btn = QPushButton("Stop session")
-        self._stop_btn.setFixedHeight(46)
-        self._stop_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self._stop_btn.setStyleSheet(
-            f"QPushButton {{ background:{theme.SURFACE_2}; border:1px solid {theme.BORDER}; "
-            "border-radius:6px; font-size:11pt; font-weight:600; }"
-            f"QPushButton:hover {{ border-color:{theme.BAD}; color:{theme.BAD}; }}"
-        )
-        self._stop_btn.clicked.connect(self._on_stop)
-        bar.addWidget(self._stop_btn, 1)
-
-        gear = QPushButton("⚙")
-        gear.setFixedSize(46, 46)
-        gear.setToolTip("Classifier settings & accuracy checks")
-        gear.clicked.connect(lambda: _GearDialog(self._monitor, self).exec())
-        bar.addWidget(gear)
-        layout.addLayout(bar)
-
-    def enter(self, context_key: str) -> None:
-        """Called when switching into the Active state."""
-        meta = CONTEXT_META.get(context_key, {})
-        self._type_badge.setText(meta.get("label", context_key.title()))
-        self.reset_stats()
-
-    def reset_stats(self) -> None:
-        self._count_card.set("0", "direction switches recorded")
-        self._offset_card.set("—", "overlap or gap in ms")
-        self._direction_card.set("—", "")
-        self._pill_a.set_down(False)
-        self._pill_d.set_down(False)
-        self._scatter.setData([])
-        self._last_offset = None
-
-    def _on_stop(self) -> None:
-        self._page._stop_session()
-
-    def on_key(self, code: str, down: bool) -> None:
-        (self._pill_a if code == "A" else self._pill_d).set_down(down)
-
-    def on_transition(self, tr, _session_id: int) -> None:
-        self._last_offset = (tr.offset_us, tr.direction)
-        self._refresh_latest()
-
-    def on_flushed(self) -> None:
-        self._refresh_chart()
-
-    def _refresh_latest(self) -> None:
-        if self._last_offset is None:
+    def show_group(self, g, cfg: ClassifierConfig, x_dir: np.ndarray) -> None:
+        color, words = _dir_words(g.median_offset_ms if g.n else None, cfg, self.key)
+        self.dot.set_color(color)
+        ds.set_capsule(self.words, words, color)
+        self.number.setText(ds.signed(g.median_offset_ms) if g.n else "—")
+        if not g.n:
+            self.sub.setText("")
             return
-        offset_us, direction = self._last_offset
-        cls = classify(offset_us, self._monitor.classifier)
-        color = CLASS_COLOR.get(cls, theme.NEUTRAL)
-        self._offset_card.set(
-            f"{abs(offset_us) / 1000:.1f} ms",
-            "overlap" if offset_us < 0 else "gap",
-        )
-        self._offset_card.value.setStyleSheet(f"font-size:17pt; font-weight:700; color:{color};")
-        dir_text = {"AD": "A → D", "DA": "D → A"}.get(direction, direction)
-        self._direction_card.set(dir_text, "")
-
-    def _refresh_chart(self) -> None:
-        sid = self._monitor.session_id
-        if sid is None:
-            return
-        offsets, dirs = self._monitor.store.for_session(sid)
-        cfg = self._monitor.classifier
-        recent = self._monitor.store.recent(sid, 200)
-        first = max(0, len(offsets) - len(recent))
-        spots = []
-        for i, r in enumerate(recent):
-            cls = classify(r["offset_us"], cfg)
-            if cls == IGNORED:
-                continue
-            spots.append({"pos": (first + i + 1, r["offset_us"] / 1000), "brush": pg.mkBrush(CLASS_COLOR[cls])})
-        self._scatter.setData(spots)
-        tol = (0.0, 1.6) if cfg.preset == PRESET_REFERENCE else (-cfg.tolerance_us / 1000, cfg.tolerance_us / 1000)
-        self._band.setRegion(tol)
-        # Update count
-        self._count_card.set(str(len(offsets)), "direction switches recorded")
+        gap = 100.0 * float(np.mean(x_dir > 0)) if x_dir.size else 0.0
+        ov = 100.0 * float(np.mean(x_dir < 0)) if x_dir.size else 0.0
+        spread = "—" if g.sd_offset_ms is None else f"{g.sd_offset_ms:.0f} ms"
+        self.sub.setText(f"{ds.thin(g.n)} switches · {gap:.0f}% gap · {ov:.0f}% overlap · spread {spread}")
 
 
-# ── review panel ──────────────────────────────────────────────────────────────
-
-class _ReviewPanel(QWidget):
-    def __init__(self, ctx: AppContext, parent: "MovementLabPage"):
-        super().__init__()
-        self._ctx = ctx
-        self._page = parent
-        self._build()
-
-    def _build(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 22, 28, 20)
-        layout.setSpacing(14)
-
-        layout.addWidget(label("Session review", "PageTitle"))
-        self._header_badge = QLabel("")
-        self._header_badge.setObjectName("Badge")
-        layout.addWidget(self._header_badge)
-
-        # Stats summary row
-        stats_row = QHBoxLayout()
-        stats_row.setSpacing(10)
-        self._n_card = StatCard("Transitions")
-        self._mean_card = StatCard("Mean offset")
-        self._perfect_card = StatCard("Perfect")
-        for c in (self._n_card, self._mean_card, self._perfect_card):
-            stats_row.addWidget(c, 1)
-        layout.addLayout(stats_row)
-
-        # Finding card
-        self._finding_card = Card()
-        self._finding_top = QHBoxLayout()
-        self._finding_dot = QLabel("●")
-        self._finding_dot.setFixedWidth(12)
-        self._finding_dot.setStyleSheet(f"color:{theme.NEUTRAL}; font-size:9pt;")
-        self._finding_lbl = label("FINDING", "CardLabel")
-        self._finding_top.addWidget(self._finding_dot)
-        self._finding_top.addWidget(self._finding_lbl)
-        self._finding_top.addStretch(1)
-        self._finding_card.body.addLayout(self._finding_top)
-        self._finding_title = QLabel("")
-        self._finding_title.setStyleSheet(f"font-size:13pt; font-weight:700; color:{theme.TEXT};")
-        self._finding_title.setWordWrap(True)
-        self._finding_card.body.addWidget(self._finding_title)
-        self._finding_detail = label("", wrap=True)
-        self._finding_detail.setStyleSheet(f"font-size:9.5pt; color:{theme.TEXT_DIM};")
-        self._finding_card.body.addWidget(self._finding_detail)
-        layout.addWidget(self._finding_card)
-
-        # Suggestion card (white left border accent)
-        self._sugg_card = Card(padding=0)
-        sugg_inner = QHBoxLayout()
-        sugg_inner.setContentsMargins(0, 0, 0, 0)
-        sugg_inner.setSpacing(0)
-        accent_bar = QWidget()
-        accent_bar.setFixedWidth(3)
-        accent_bar.setStyleSheet(f"background:{theme.ACCENT}; border-radius:2px;")
-        sugg_inner.addWidget(accent_bar)
-        sugg_body = QVBoxLayout()
-        sugg_body.setContentsMargins(14, 14, 14, 14)
-        sugg_body.setSpacing(4)
-        self._sugg_lbl = label("SUGGESTION", "CardLabel")
-        sugg_body.addWidget(self._sugg_lbl)
-        self._sugg_title = QLabel("")
-        self._sugg_title.setStyleSheet(f"font-size:12pt; font-weight:700; color:{theme.TEXT};")
-        sugg_body.addWidget(self._sugg_title)
-        self._sugg_detail = label("", wrap=True)
-        self._sugg_detail.setStyleSheet(f"font-size:9.5pt; color:{theme.TEXT_DIM};")
-        sugg_body.addWidget(self._sugg_detail)
-        sugg_inner.addLayout(sugg_body)
-        self._sugg_card.body.addLayout(sugg_inner)
-        layout.addWidget(self._sugg_card)
-
-        # Hypothesis disclaimer
-        self._hyp_note = label(
-            "Suggestions are hypotheses — one change at a time, check over 3+ sessions before deciding.",
-            "Dim", wrap=True)
-        self._hyp_note.setStyleSheet(f"font-size:8.5pt; color:{theme.NEUTRAL};")
-        layout.addWidget(self._hyp_note)
-
-        layout.addStretch(1)
-
-        # Done button
-        done_btn = QPushButton("Done")
-        done_btn.setObjectName("Primary")
-        done_btn.setFixedHeight(46)
-        done_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        done_btn.clicked.connect(self._page._go_ready)
-        layout.addWidget(done_btn)
-
-    def load(self, session_id: int, context_key: str, db) -> None:
-        """Populate the review for the just-completed session."""
-        # Pull raw strafe stats
-        offsets, dirs = [], []
-        try:
-            store = self._page._monitor.store
-            offsets, dirs = store.for_session(session_id)
-        except Exception:
-            pass
-
-        cfg = self._page._monitor.classifier
-        stats = summarize_by_direction(offsets, dirs, cfg)
-        total = stats["all"]
-
-        self._n_card.set(str(total.n), "direction switches")
-        mean_ms = _fmt(None if total.n == 0 else
-                       (sum(offsets) / len(offsets) / 1000 if offsets else None), " ms")
-        self._mean_card.set(mean_ms, "overlap (−) or gap (+)")
-        pct_perfect = _fmt(total.pct_perfect, "%") if total.n > 0 else "—"
-        self._perfect_card.set(pct_perfect, f"of {total.n} strafes")
-
-        # Header badge
-        meta = CONTEXT_META.get(context_key, {})
-        type_label = meta.get("label", context_key.title())
-        self._header_badge.setText(f"Session complete · {type_label}")
-        self._header_badge.setStyleSheet(
-            f"background:rgba(76,194,255,0.14); color:{theme.ACCENT}; "
-            "border:1px solid rgba(76,194,255,0.45); border-radius:9px; "
-            "padding:3px 10px; font-size:9pt; font-weight:600;"
-        )
-
-        # Insight
-        try:
-            review: SessionReview = review_session(db, session_id)
-        except Exception as exc:
-            review = None
-
-        if review and review.finding:
-            f = review.finding
-            level_color = {
-                "good": theme.GOOD,
-                "notice": theme.WARN,
-                "investigate": theme.ACCENT,
-            }.get(f.level, theme.NEUTRAL)
-            self._finding_dot.setStyleSheet(f"color:{level_color}; font-size:9pt;")
-            self._finding_title.setText(f.title)
-            self._finding_detail.setText(f.detail)
-            self._finding_card.show()
-        else:
-            self._finding_card.hide()
-
-        if review and review.suggestion:
-            s = review.suggestion
-            if s.action == "none":
-                # Still show the suggestion card — it has useful text
-                accent_color = theme.NEUTRAL
-            else:
-                accent_color = theme.ACCENT
-            # Update accent bar color
-            self._sugg_title.setText(s.title)
-            self._sugg_detail.setText(s.detail)
-            self._hyp_note.setVisible(s.is_hypothesis)
-            self._sugg_card.show()
-        else:
-            self._sugg_card.hide()
-            self._hyp_note.hide()
-
-
-# ── main page ─────────────────────────────────────────────────────────────────
-
-_STATE_READY, _STATE_ACTIVE, _STATE_REVIEW = 0, 1, 2
-
-
-class MovementLabPage(QWidget):
-    """Movement Lab — 3-state flow: Ready → Active → Review."""
-
+class MovementLabPage(Page):
     def __init__(self, ctx: AppContext, monitor: MonitorService, feedback=None):
-        super().__init__()
-        self.setObjectName("Page")
-        self._ctx = ctx
-        self._monitor = monitor
-        self._active_session_id: Optional[int] = None
-        self._active_context: str = "baseline"
-
-        # Stack
-        self._stack = QStackedWidget()
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(self._stack)
-
-        self._ready = _ReadyPanel(ctx, monitor, self)
-        self._active_panel = _ActivePanel(ctx, monitor, self)
-        self._review = _ReviewPanel(ctx, self)
-        self._stack.addWidget(self._ready)        # index 0
-        self._stack.addWidget(self._active_panel) # index 1
-        self._stack.addWidget(self._review)       # index 2
-
-        # Wire monitor signals
-        monitor.state_changed.connect(self._on_monitor_state)
-        monitor.key_state.connect(self._active_panel.on_key)
-        monitor.transition.connect(self._on_transition)
-        monitor.flushed.connect(self._active_panel.on_flushed)
-
-        # If a session was already active when the page opens, resume Active state
-        active = ctx.sessions.active_session()
-        if active and monitor.monitoring:
-            self._active_session_id = active["id"]
-            self._active_context = active.get("context", "baseline")
-            self._active_panel.enter(self._active_context)
-            self._active_panel.on_flushed()
-            self._stack.setCurrentIndex(_STATE_ACTIVE)
-        else:
-            self._stack.setCurrentIndex(_STATE_READY)
-            self._ready.refresh()
-
-    # ── state transitions ─────────────────────────────────────────────────
-
-    def _start_session(self, context_key: str) -> None:
-        cfg_id = self._ctx.configs.current_id()
-        if cfg_id is None:
-            QMessageBox.warning(self, "No hardware config",
-                                "Save a hardware configuration in Hardware & Settings before recording.")
-            return
-
-        # End any stray auto-created session first
-        active = self._ctx.sessions.active_session()
-        if active:
-            self._ctx.sessions.end(active["id"])
-
+        super().__init__("Movement Lab", help_text=(
+            "Counter-strafe timing from your keyboard: the time between releasing one strafe key and pressing the "
+            "opposite one. Negative = overlap (both keys down, late release), positive = gap. Recording runs while "
+            "CS2 is open and only while you're alive and playing."))
+        self.ctx = ctx
+        self.monitor = monitor
+        self.layout_.setContentsMargins(32, 24, 32, 24)   # breathing room: the secondary parts are folded away
+        self.layout_.setSpacing(16)
+        self._build_header()
+        self._build_verdict()
+        # secondary breakdowns fold away under two disclosures; the verdict and ruler stay in front
+        page_add = self.add
+        self.dist_disc = ds.Disclosure("Distribution & all-switch stats")
+        self.add = lambda w, stretch=0: (self.dist_disc.body.addWidget(w), w)[1]
         try:
-            sid = self._ctx.sessions.start(cfg_id, context=context_key, auto_created=False)
-        except Exception as exc:
-            QMessageBox.warning(self, "Could not start session", str(exc))
-            return
+            self.dist_disc.body.addWidget(self.all_tile)
+            self._build_distribution()
+        finally:
+            del self.add
+        page_add(self.dist_disc)
+        self.gates_disc = ds.Disclosure("Gates & diagnostics")
+        self.add = lambda w, stretch=0: (self.gates_disc.body.addWidget(w), w)[1]
+        try:
+            self._build_perkey()
+            self._build_tools()
+        finally:
+            del self.add
+        page_add(self.gates_disc)
+        # the folded parts use the same soft 18 px grouped surface as the verdict card, and capsule buttons
+        for w in (self.all_tile, self.dist_card, self.perkey):
+            w.setObjectName("SoftCard")
+        for b in (self.tool_check, self.tool_classifier, self.tool_export, self.tool_table):
+            b.setProperty("capsule", "true")
 
-        self._active_session_id = sid
-        self._active_context = context_key
+        monitor.state_changed.connect(self._on_state)
+        monitor.key_state.connect(self._on_key)
+        monitor.transition.connect(self._on_transition)
+        monitor.flushed.connect(self._on_flushed)
+        monitor.classifier_changed.connect(self._refresh_session)
+        monitor.classifier_changed.connect(self._refresh_perkey)
+        self.refresh()
 
-        # Start monitoring if not running
-        if not self._monitor.monitoring:
-            try:
-                self._monitor.start()
-            except RuntimeError as exc:
-                # Roll back the session we just created
-                try:
-                    self._ctx.sessions.end(sid)
-                except Exception:
-                    pass
-                QMessageBox.warning(self, "Cannot start monitoring", str(exc))
+    # ---- header: picker, setup chip, live keys ------------------------------------
+    def _build_header(self) -> None:
+        self.session_pick = ds.AnimatedCombo()
+        self.session_pick.setObjectName("SessionPicker")
+        self.session_pick.setMinimumWidth(0)
+        self.session_pick.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.session_pick.setMinimumContentsLength(32)
+        self.session_pick.setToolTip("Pinned: everything on your current configuration. Below: sessions, with "
+                                     "back-to-back fragments of the same game merged.")
+        self.session_pick.currentIndexChanged.connect(lambda _i: self._refresh_session())
+        self.add_header(self.session_pick)
+        self.config_chip = self.add_header(ds.Chip("", "hardware"))
+
+        self.pill_a = _KeyPill("A")
+        self.pill_d = _KeyPill("D")
+        self.latest = ds.t("—", BODY, T2, 700, mono=True)
+        self.latest_detail = ds.t("", MICRO + 1, T3)
+        self.latest_detail.setMaximumWidth(190)
+        live = ds.box("h", S2, (0, 0, 0, 0), self.pill_a, self.pill_d, S1,
+                      ds.box("v", 0, (0, 0, 0, 0), self.latest, self.latest_detail))
+        self.live_card = ds.host(live)
+        self.live_card.setToolTip("Live keys and the latest switch while monitoring runs.")
+        self.header.addWidget(self.live_card)
+
+    # ---- the focal point: timing verdict split by direction -------------------------
+    def _build_verdict(self) -> None:
+        card = ds.VerdictCard(T3, "Timing verdict · split by direction", "", soft=True)
+        self.session_card = card
+        top = card.add_body((S4, S4, S4, S2), S4, "h")
+        self.readouts = {k: _DirectionReadout(k) for k in ("AD", "DA")}
+        top.addWidget(self.readouts["AD"], 3)
+        top.addWidget(ds.vline())
+        top.addWidget(self.readouts["DA"], 3)
+        top.addWidget(ds.vline())
+        drills = QVBoxLayout()
+        drills.setSpacing(S2)
+        self.drill = QLabel("")   # every matching drill for the selected session (services/movement_drill.py)
+        self.drill.setTextFormat(Qt.RichText)
+        self.drill.setWordWrap(True)
+        self.drill.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        ds.style_text(self.drill, BODY - 1, T2)
+        self.drill.setMinimumWidth(380)
+        drills.addWidget(self.drill)
+        drills.addStretch(1)
+        self.drills_box = ds.host(drills)
+        top.addWidget(self.drills_box, 6)
+
+        # the ruler is its own instrument module: an inset tile (6 px radius, 8 px from the 14 px card edge)
+        card.add_body((0, S3, 0, 0), 0)
+        self.ruler_tile = ds.DTile(pad=(S3, 10, S3, 8), spacing=0)
+        self.ruler = TimingRuler(span=16, h=100)
+        self.ruler.setToolTip("Release → press scale in ms: overlap (both keys down) on the left, gap (neither key "
+                              "down) on the right. Faint ticks are your other sessions on this setup.")
+        self.ruler_tile.body.addWidget(self.ruler)
+        card.inset(self.ruler_tile)
+
+        tile = ds.DTile(pad=(S3, 10, S3, 10), spacing=S2)
+        self.card_n = ds.Readout("Strafes")
+        self.card_perfect = ds.Readout("Within ±2 ms")
+        self.sub_late = ds.Readout("Late")
+        self.sub_early = ds.Readout("Early")
+        self.card_overlap = ds.Readout("Overlap")
+        self.card_spread = ds.Readout("Spread")
+        self.card_median = ds.Readout("Median")
+        row = QHBoxLayout()
+        row.setSpacing(S4)
+        row.addWidget(ds.micro("All switches"), 0, Qt.AlignVCenter)
+        for r in (self.card_n, self.card_perfect, self.sub_late, self.sub_early, self.card_overlap, self.card_spread,
+                  self.card_median):
+            row.addWidget(r)
+        self.summary = QLabel("")
+        self.summary.setTextFormat(Qt.RichText)
+        self.summary.setWordWrap(True)
+        ds.style_text(self.summary, BODY - 1, T3)
+        self.summary.setMinimumWidth(320)
+        self.summary.setToolTip("Early = gap between releasing one key and pressing the other; late = both keys down "
+                                "at once (overlap). On target = inside your perfect tolerance.")
+        row.addSpacing(S2)
+        row.addWidget(self.summary, 1)
+        tile.body.addLayout(row)
+        self.all_tile = tile        # lives in the 'Distribution & all-switch stats' disclosure
+        self.add(card)
+        self.empty = ds.t("No strafes recorded yet. Play with CS2 open and they appear here.", BODY, T3, wrap=True)
+        self.add(self.empty)
+
+    def _build_distribution(self) -> None:
+        head, self.hist_note = ds.section_head("Distribution · release → press, 3 ms bins")
+        self.dist_title = ds.host(head)
+        self.add(self.dist_title)
+        card = ds.DCard(pad=12, spacing=S2)
+        self.plot = CalmHistogram(h=80)
+        card.body.addWidget(self.plot)
+        self.dir_more = QWidget()             # opened from the tools row, so the page fits the window by default
+        dl = QVBoxLayout(self.dir_more)
+        dl.setContentsMargins(0, 0, 0, 0)
+        self.dir_more.body = dl
+        self.dir_table = make_table(["Direction", "Strafes", "Perfect", "Late", "Early", "Median"])
+        self.dir_table.setMinimumHeight(0)
+        self.dir_table.setFixedHeight(122)
+        self.dir_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.dir_more.body.addWidget(self.dir_table)
+        self.dist_card = card
+        self.add(card)
+
+    def _build_perkey(self) -> None:
+        from services import wooting_suggest as W
+        self.perkey_label = ds.micro("Per-key Wooting test")
+        self.perkey_section = ds.host(ds.box("h", S2, (0, 0, 0, 0), self.perkey_label, "stretch",
+                                             ds.t("full detail in Optimizer · display only", MICRO + 1, T3)))
+        self.add(self.perkey_section)
+        card = ds.DCard(pad=S3, spacing=S3)
+        card.setToolTip(
+            f"Looks at every strafe on your current configuration. Suggests a test only when one direction is "
+            f"late by more than {W.ASYMMETRY_MS:.0f} ms while the other is early by more than {W.ASYMMETRY_MS:.0f} ms, "
+            f"over at least {W.MIN_SESSIONS} play sessions (day + map) and {W.MIN_STRAFES:,} strafes, with most "
+            f"play sessions agreeing. Display only: nothing is changed in Wootility. " + W.EXPECTATION)
+        self.perkey = card
+        row = QHBoxLayout()
+        row.setSpacing(S5)
+        self.g_sessions, self.g_sessions_v = Meter(), ds.t("", MICRO + 1, T2, 600, mono=True)
+        self.g_strafes, self.g_strafes_v = Meter(), ds.t("", MICRO + 1, T2, 600, mono=True)
+        self.g_gap = Threshold(W.ASYMMETRY_MS, 0, 16, SAFFRON)
+        self.g_ov = Threshold(-W.ASYMMETRY_MS, -16, 0, TOMATO)
+        self.g_gap_t, self.g_gap_v = ds.micro("Gap side · needs past +8"), ds.t("", MICRO + 1, T2, 600, mono=True)
+        self.g_ov_t, self.g_ov_v = ds.micro("Overlap side · needs past −8"), ds.t("", MICRO + 1, T2, 600, mono=True)
+        for title, val, w, stretch in ((ds.micro("Play sessions"), self.g_sessions_v, self.g_sessions, 2),
+                                       (ds.micro("Strafes"), self.g_strafes_v, self.g_strafes, 2)):
+            row.addLayout(ds.box("v", S1, (0, 0, 0, 0), ds.box("h", S2, (0, 0, 0, 0), title, "stretch", val), w), stretch)
+        row.addWidget(ds.vline())
+        for title, val, w in ((self.g_gap_t, self.g_gap_v, self.g_gap), (self.g_ov_t, self.g_ov_v, self.g_ov)):
+            row.addLayout(ds.box("v", S1, (0, 0, 0, 0), ds.box("h", S2, (0, 0, 0, 0), title, "stretch", val), w), 3)
+        card.body.addLayout(row)
+        self.perkey_head = ds.t("", BODY - 1, T2, wrap=True)
+        card.body.addWidget(self.perkey_head)
+        self.perkey_body = QLabel("")
+        self.perkey_body.setTextFormat(Qt.RichText)
+        self.perkey_body.setWordWrap(True)
+        ds.style_text(self.perkey_body, BODY - 1, T2)
+        card.body.addWidget(self.perkey_body)
+        self.perkey_note = ds.t(W.EXPECTATION, MICRO + 1, T3, wrap=True)
+        card.body.addWidget(self.perkey_note)
+        self.add(card)
+
+    def _build_tools(self) -> None:
+        self.tool_check = ds.QuietButton("check", "Physical input check · 30 s", self._open_gear,
+                                         "Press A and D for 30 s to measure your real capture timing.")
+        self.tool_classifier = ds.QuietButton("sliders", "Classifier", self._open_gear)
+        self.tool_export = ds.QuietButton("export", "Export CSV", self._export,
+                                          "Every strafe with session, map and config, for your own analysis.")
+        self.tool_table = ds.QuietButton("analytics", "Per-direction table", self._toggle_table)
+        self.tool_table.setCheckable(True)
+        self.tool_note = ds.t("", MICRO + 1, T3)
+        self.add(ds.host(ds.box("h", S2, (0, 0, 0, 0), self.tool_check, self.tool_classifier, self.tool_export,
+                                self.tool_table, S2,
+                                self.tool_note, "stretch")))
+        self.dir_card = ds.DCard(pad=12, spacing=0)
+        self.dir_card.body.addWidget(self.dir_more)
+        self.dir_card.setVisible(False)
+        self.add(self.dir_card)
+
+    def _toggle_table(self) -> None:
+        self.dir_card.setVisible(self.tool_table.isChecked())
+
+    def _open_gear(self) -> None:
+        _GearDialog(self.monitor, self).exec()
+
+    def _export(self) -> None:
+        w = self.window()
+        if hasattr(w, "pages"):
+            w.pages["analytics"]._export("csv")
+            self.tool_note.setText(w.pages["analytics"].export_status.text())
+
+    # ---- live ------------------------------------------------------------------
+    def _set_status(self) -> None:
+        cfg = self.monitor.classifier
+        self.tool_classifier.setText(f"Classifier · ±{cfg.tolerance_us / 1000:.1f} ms, "
+                                     f"{cfg.cutoff_us / 1000:.0f} ms cut-off")
+        current = self.ctx.configs.current()
+        self.config_chip.set_text(chip_line(current.config) if current else "No setup saved yet")
+        if not self.monitor.monitoring:
+            self.latest.setText("—")
+            ds.style_text(self.latest, BODY, T3, 700, mono=True)
+            self.latest_detail.setText("live keys · start with CS2" if self.monitor.available()
+                                       else "live keys need Windows")
+            self.pill_a.set_down(False)
+            self.pill_d.set_down(False)
+
+    def _on_state(self) -> None:
+        self._set_status()
+        self._reload_sessions()
+
+    def _on_key(self, code: str, down: bool) -> None:
+        (self.pill_a if code == "A" else self.pill_d).set_down(down)
+
+    def _on_transition(self, tr, _session_id: int) -> None:
+        cls = classify(tr.offset_us, self.monitor.classifier)
+        names = {PERFECT: "PERFECT", LATE: "LATE RELEASE", EARLY: "EARLY", IGNORED: "IGNORED"}
+        self.latest.setText(names[cls])
+        ds.style_text(self.latest, BODY, CLASS_COLOR[cls], 700, mono=True)
+        arrow = DIR_NAME.get(tr.direction, tr.direction)
+        self.latest_detail.setText(f"{_describe_offset(tr.offset_us)} · {arrow}")
+
+    def _on_flushed(self) -> None:
+        data = self.session_pick.currentData()
+        live = self.monitor.session_id
+        if (self.session_pick.count() == 0 or (data and data[0] == "rollup")
+                or (data and data[0] == "block" and live in data[1])):
+            self._reload_sessions()
+
+    # ---- session ---------------------------------------------------------------
+    def _blocks(self):
+        from services import session_blocks as B
+        return [b for b in B.build_blocks(self.ctx.sessions.list_sessions(limit=100_000)) if b.n_strafes > 0][:40]
+
+    def _reload_sessions(self) -> None:
+        """Picker: three pinned rollups on the current config, then clumped session blocks (display only)."""
+        from services import session_blocks as B
+        previous = self.session_pick.currentData()
+        active = self.monitor.session_id
+        current_cfg = self.ctx.configs.current_id()
+        blocks = self._blocks()
+        self._block_list = blocks
+        # counted strafes: the same rule as every number on the page (slower than the cut-off are left out)
+        cutoff = self.monitor.classifier.cutoff_us
+        counted = {r["session_id"]: r["n"] for r in self.ctx.db.query(
+            "SELECT session_id, COUNT(*) AS n FROM strafe_events WHERE ABS(offset_us) <= ? GROUP BY session_id",
+            (cutoff,))}
+
+        self.session_pick.blockSignals(True)
+        self.session_pick.clear()
+        n_rollups = 0
+        if current_cfg is not None:
+            for kind, name in B.ROLLUPS.items():
+                n = sum(1 for o in B.strafes_for_rollup(self.ctx.db, current_cfg, kind)[0] if abs(o) <= cutoff)
+                self.session_pick.addItem(f"{name} · {n:,} strafe{'' if n == 1 else 's'}", ("rollup", kind))
+                n_rollups += 1
+            if blocks:
+                self.session_pick.insertSeparator(n_rollups)
+        live_data = None
+        for b in blocks:
+            kind = CONTEXT_LABELS.get(b.context, "Session")
+            where = f" · {b.map_name}" if b.map_name else ""
+            merged = f" ({b.merged} merged)" if b.merged > 1 else ""
+            flag = " · ⚑ flagged" if b.flagged else ""
+            live = " · live" if active in b.session_ids else ""
+            data = ("block", tuple(b.session_ids))
+            if live:
+                live_data = data
+            n = sum(counted.get(sid, 0) for sid in b.session_ids)
+            plural = "" if n == 1 else "s"
+            self.session_pick.addItem(f"{short_time(b.started_at)} · {kind}{where} · {n:,} strafe{plural}"
+                                      f"{merged}{flag}{live}", data)
+
+        idx = -1
+        if live_data is not None and (previous is None or previous[0] == "block"):
+            idx = self.session_pick.findData(live_data)      # follow the live block
+        if idx < 0 and previous is not None:
+            idx = self.session_pick.findData(previous)
+        if idx < 0 and previous is not None and previous[0] == "block":
+            # the block grew (a new fragment joined it): keep following it by its first session
+            idx = next((i for i in range(self.session_pick.count())
+                        if (d := self.session_pick.itemData(i)) and d[0] == "block" and d[1][0] == previous[1][0]), -1)
+        if idx < 0:
+            idx = n_rollups + 1 if blocks and n_rollups else 0   # newest block
+        self.session_pick.setCurrentIndex(idx)
+        self.session_pick.blockSignals(False)
+        self._refresh_session()
+
+    def select_session(self, session_id: int) -> None:
+        """Select the block that contains this session (from the Dashboard's 'Open in Movement Lab')."""
+        for i in range(self.session_pick.count()):
+            d = self.session_pick.itemData(i)
+            if d and d[0] == "block" and session_id in d[1]:
+                self.session_pick.setCurrentIndex(i)
                 return
 
-        # Wire monitor so new transitions go to this session
-        self._monitor.session_changed()
+    def _selected_strafes(self) -> Optional[tuple[list, list]]:
+        from services import session_blocks as B
+        data = self.session_pick.currentData()
+        if not data:
+            return None
+        if data[0] == "rollup":
+            cfg = self.ctx.configs.current_id()
+            return B.strafes_for_rollup(self.ctx.db, cfg, data[1]) if cfg is not None else None
+        return B.strafes_for_sessions(self.ctx.db, list(data[1]))
 
-        self._active_panel.enter(context_key)
-        self._stack.setCurrentIndex(_STATE_ACTIVE)
+    def _ghosts(self, cfg: ClassifierConfig) -> list:
+        """Medians of the newest other sessions on the current setup, as faint ticks on the ruler."""
+        from services import session_blocks as B
+        current = self.ctx.configs.current_id()
+        data = self.session_pick.currentData()
+        chosen = set(data[1]) if data and data[0] == "block" else set()
+        out = []
+        n = 0
+        for b in getattr(self, "_block_list", []):
+            if b.config_id != current or set(b.session_ids) & chosen or b.flagged or b.n_strafes < GHOST_MIN_STRAFES:
+                continue
+            offsets, dirs = B.strafes_for_sessions(self.ctx.db, b.session_ids)
+            g = summarize_by_direction(offsets, dirs, cfg)
+            out.append((g["AD"].median_offset_ms, True, _dir_words(g["AD"].median_offset_ms, cfg, "AD")[0]))
+            out.append((g["DA"].median_offset_ms, False, _dir_words(g["DA"].median_offset_ms, cfg, "DA")[0]))
+            n += 1
+            if n >= GHOST_SESSIONS:
+                break
+        self._n_ghosts = n
+        return out
 
-    def _stop_session(self) -> None:
-        self._monitor.stop()
+    def _refresh_session(self) -> None:
+        selected = self._selected_strafes()
+        has = bool(selected and selected[0])
+        data = self.session_pick.currentData()
+        self.empty.setText("No strafes in this range on your current configuration yet."
+                           if data and data[0] == "rollup" else
+                           "No strafes recorded yet. Play with CS2 open and they appear here.")
+        for w in (self.dist_card, self.dist_title, self.session_card, self.dist_disc):
+            w.setVisible(has)
+        self.empty.setVisible(not has)
+        if not has:
+            for card in (self.card_n, self.card_perfect, self.card_median, self.card_spread, self.card_overlap):
+                card.set("—")
+            self.session_card.set_status(T3, "Timing verdict", "")
+            self._show_drills([])
+            return
+        cfg = self.monitor.classifier
+        offsets, dirs = selected
+        groups = summarize_by_direction(offsets, dirs, cfg)
+        g = groups["all"]
+        keep = np.asarray([abs(o) <= cfg.cutoff_us for o in offsets], dtype=bool)
+        x = np.asarray(offsets, dtype=float)[keep] / 1000.0
+        d = np.asarray(dirs)[keep] if len(dirs) else np.asarray([])
+        tol_ms = cfg.tolerance_us / 1000
 
-        sid = self._active_session_id
-        if sid is not None:
-            try:
-                self._ctx.sessions.end(sid)
-            except Exception:
-                pass
+        self.card_n.set(f"{g.n:,}")
+        self.card_perfect.title.setText(f"WITHIN ±{tol_ms:g} MS")
+        self.card_perfect.set(_fmt(g.pct_perfect, " %", 0))
+        self.sub_late.set(_fmt(g.pct_late, " %", 0))
+        self.sub_early.set(_fmt(g.pct_early, " %", 0))
+        overlap_pct = 100.0 * float(np.mean(x < 0)) if x.size else None
+        self.card_overlap.set(_fmt(overlap_pct, " %", 0))
+        self.card_spread.set(_fmt(g.sd_offset_ms, " ms"))
+        self.card_median.set(_timing(g.median_offset_ms, cfg))
+        self.card_median.set_color(_status_color(g.median_offset_ms, cfg))
+        self.summary.setText(_summary_html(g.median_offset_ms, groups["AD"].median_offset_ms,
+                                           groups["DA"].median_offset_ms, cfg))
 
-        self._stack.setCurrentIndex(_STATE_REVIEW)
-        if sid is not None:
-            self._review.load(sid, self._active_context, self._ctx.db)
-        self._active_session_id = None
+        for key in ("AD", "DA"):
+            self.readouts[key].show_group(groups[key], cfg, x[d == key] if d.size else np.asarray([]))
+        # header colour: the worse direction (overlap beats gap beats on target)
+        colors = [_dir_words(groups[k].median_offset_ms if groups[k].n else None, cfg, k)[0] for k in ("AD", "DA")]
+        head = TOMATO if TOMATO in colors else (SAFFRON if SAFFRON in colors else (MINT if MINT in colors else T3))
+        title = "Timing verdict · split by direction" if head != MINT else "Timing verdict · on target both ways"
+        self.session_card.set_status(head, title, f"{ds.thin(g.n)} strafes counted · {g.n_ignored} slower than "
+                                                  f"{cfg.cutoff_us / 1000:.0f} ms left out")
 
-    def _go_ready(self) -> None:
-        self._ready.refresh()
-        self._stack.setCurrentIndex(_STATE_READY)
+        self.dist_disc.set_summary(f"{ds.thin(g.n)} strafes · {_fmt(g.pct_perfect, ' %', 0)} within ±{tol_ms:g} ms · "
+                                   f"spread {_fmt(g.sd_offset_ms, ' ms')}")
+        from services.movement_drill import matching_drills
+        self._show_drills(matching_drills(g.n, overlap_pct, g.sd_offset_ms, g.median_offset_ms,
+                                          groups["AD"].median_offset_ms, groups["DA"].median_offset_ms))
 
-    # ── monitor signal handlers ───────────────────────────────────────────
+        ad_m, da_m = groups["AD"].median_offset_ms, groups["DA"].median_offset_ms
+        self.ruler.set_data([("A → D", ad_m, True, _dir_words(ad_m, cfg, "AD")[0]),
+                             ("D → A", da_m, False, _dir_words(da_m, cfg, "DA")[0])],
+                            self._ghosts(cfg), tol_ms)
 
-    def _on_monitor_state(self) -> None:
-        # If monitoring stopped unexpectedly while in Active state, go to Review
-        if self._stack.currentIndex() == _STATE_ACTIVE and not self._monitor.monitoring:
-            self._stop_session()
+        tol = (0.0, 1.6) if cfg.preset == PRESET_REFERENCE else (-tol_ms, tol_ms)
+        beyond, b_ov, b_gap = self.plot.set_data(x, tol, g.median_offset_ms)
+        shown = int(x.size) - beyond
+        pct = 100.0 * shown / x.size if x.size else 0
+        self.hist_note.setText(f"showing {ds.thin(shown)} of {ds.thin(int(x.size))} ({pct:.0f}%) · {beyond} beyond "
+                               f"±45 ms not drawn ({b_gap} gap side, {b_ov} overlap side)"
+                               if beyond else f"all {ds.thin(int(x.size))} switches drawn")
 
-    def _on_transition(self, tr, session_id: int) -> None:
-        self._active_panel.on_transition(tr, session_id)
-        # Update transition count in real time (flushed signal handles chart)
-        offsets, _ = self._monitor.store.for_session(session_id)
-        self._active_panel._count_card.set(str(len(offsets) + 1), "direction switches recorded")
+        rows = []
+        for key, name in DIR_NAME.items():
+            dg = groups[key]
+            rows.append((name, dg.n, _fmt(dg.pct_perfect, " %", 0), _fmt(dg.pct_late, " %", 0),
+                         _fmt(dg.pct_early, " %", 0), _timing(dg.median_offset_ms, cfg)))
+        fill_table(self.dir_table, rows)
+
+    def _show_drills(self, drills: list) -> None:
+        self.drill.setVisible(bool(drills))
+        if not drills:
+            self.drill.setText("")
+            return
+        parts = [f"<div style='color:{DUSK_TEXT}; font-size:11px; font-weight:700; letter-spacing:0.9px;'>"
+                 f"{'DRILLS' if len(drills) > 1 else 'DRILL'} FOR THE SELECTED SESSION · NEXT "
+                 f"{5 * len(drills)} MIN</div>"]
+        for i, dr in enumerate(drills, 1):
+            color = MINT if dr.kind == "dialed" else T1
+            num = f"<span style='color:{DUSK_TEXT}; font-family:JetBrains Mono; font-weight:700'>{i}</span>&nbsp;&nbsp;" \
+                if len(drills) > 1 else ""
+            parts.append(f"<p style='margin-top:6px'>{num}<span style='color:{color}'>{dr.text}</span> "
+                         f"<span style='color:{T3}; font-size:12px'>({dr.reason})</span></p>")
+        self.drill.setText("".join(parts))
+        self.drill.setToolTip("Your drill rules, applied to the selected session (from 300 strafes); every "
+                              "matching rule is listed, most important first. Not a measured effect.")
+
+    def _refresh_perkey(self) -> None:
+        from services import wooting_suggest as W
+        current = self.ctx.configs.current()
+        visible = current is not None
+        self.perkey.setVisible(visible)
+        self.perkey_section.setVisible(visible)
+        if not visible:
+            return
+        try:
+            a = W.analyse(self.ctx.db, current.id, self.monitor.classifier, current.config)
+            pooled = W.pooled_medians(self.ctx.db, current.id, self.monitor.classifier)
+        except Exception:
+            self.perkey_head.setText("Could not analyse the per-key timing (see the log).")
+            self.perkey_body.setText("")
+            self.perkey_note.setVisible(False)
+            return
+        gates = gate_values(pooled)
+        self.g_sessions.set_values(pooled["n_sessions"], W.MIN_SESSIONS, max(W.MIN_SESSIONS + 2, pooled["n_sessions"]),
+                                   ticks=1)
+        self.g_sessions_v.setText(f"{pooled['n_sessions']} / {W.MIN_SESSIONS} {'✓' if gates['sessions'] else '✕'}")
+        self.g_strafes.set_values(pooled["n_strafes"], W.MIN_STRAFES, max(W.MIN_STRAFES * 3, pooled["n_strafes"]),
+                                  ticks=500)
+        self.g_strafes_v.setText(f"{ds.thin(pooled['n_strafes'])} / {ds.thin(W.MIN_STRAFES)} "
+                                 f"{'✓' if gates['strafes'] else '✕'}")
+        ds.set_micro(self.g_gap_t, f"{gates['gap_dir']} gap · needs past +{W.ASYMMETRY_MS:g}")
+        ds.set_micro(self.g_ov_t, f"{gates['ov_dir']} overlap · needs past −{W.ASYMMETRY_MS:g}")
+        self.g_gap.set_value(gates["gap_ms"])
+        self.g_ov.set_value(gates["ov_ms"])
+        self.g_gap_v.setText(f"{ds.signed(gates['gap_ms'])} {'✓' if gates['gap'] else '✕'}")
+        self.g_ov_v.setText(f"{ds.signed(gates['ov_ms'])} {'✓' if gates['overlap'] else '✕'}")
+        met = sum(gates[k] for k in ("sessions", "strafes", "gap", "overlap"))
+        ds.set_micro(self.perkey_label, f"Per-key Wooting test · {met} of 4 gates")
+        self.gates_disc.set_summary(f"per-key Wooting test {met} of 4 gates · input check, classifier, export")
+
+        self.perkey_head.setText(a.headline())
+        self.perkey_head.setVisible(a.status != "not_enough")   # the meters above already say what is missing
+        parts = []
+        for e in a.experiments:
+            alt = f"<br><span style='color:{T3}'>{e.alternative}</span>" if e.alternative else ""
+            parts.append(f"<b style='color:{T1}'>{e.title}</b><br>{e.test}<br><span style='color:{T3}'>{e.why}</span>{alt}")
+        self.perkey_body.setText("<br><br>".join(parts))
+        self.perkey_body.setVisible(bool(parts))
+        self.perkey_note.setVisible(bool(parts))
 
     def refresh(self) -> None:
-        """Called when the page becomes visible."""
-        if self._stack.currentIndex() == _STATE_READY:
-            self._ready.refresh()
+        self._set_status()
+        self._reload_sessions()
+        self._refresh_perkey()
+
+
+def gate_values(pooled: dict) -> dict:
+    """The four per-key gates as numbers (shared with the Optimizer). The gap side is the direction with the
+    larger median, the overlap side the other one; analyse() decides the same way."""
+    from services import wooting_suggest as W
+    ad, da = pooled["median_ad_ms"], pooled["median_da_ms"]
+    if ad is not None and da is not None and da > ad:
+        gap_dir, gap_ms, ov_dir, ov_ms = "D → A", da, "A → D", ad
+    else:
+        gap_dir, gap_ms, ov_dir, ov_ms = "A → D", ad, "D → A", da
+    return {
+        "sessions": pooled["n_sessions"] >= W.MIN_SESSIONS,
+        "strafes": pooled["n_strafes"] >= W.MIN_STRAFES,
+        "gap": gap_ms is not None and gap_ms > W.ASYMMETRY_MS,
+        "overlap": ov_ms is not None and ov_ms < -W.ASYMMETRY_MS,
+        "gap_dir": gap_dir, "gap_ms": gap_ms, "ov_dir": ov_dir, "ov_ms": ov_ms,
+    }
+
+
+def _status_color(ms: Optional[float], cfg: ClassifierConfig) -> str:
+    status, _ = _status_for(ms, cfg)
+    return {"good": MINT, "warn": SAFFRON, "bad": TOMATO}.get(status, T3)

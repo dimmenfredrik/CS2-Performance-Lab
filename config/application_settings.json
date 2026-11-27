@@ -1,0 +1,17 @@
+{
+  "backups": {
+    "_comment": "One automatic backup per day at most (on startup), newest 7 kept. Each backup is a full copy of the database.",
+    "keep_last": 7,
+    "backup_on_startup": true,
+    "min_hours_between_startup_backups": 20
+  },
+  "evidence": {
+    "_comment": "Minimum data before a configuration can be called 'tested'. These are floors, not proof: Milestone 5 replaces this with confidence-interval comparisons.",
+    "min_trials_tested": 30,
+    "min_sessions_tested": 3,
+    "min_days_tested": 2
+  },
+  "ui": {
+    "default_page": "dashboard"
+  }
+}

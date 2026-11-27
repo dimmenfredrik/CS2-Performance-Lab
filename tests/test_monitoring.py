@@ -9,6 +9,10 @@ from monitoring.classify import (EARLY, IGNORED, LATE, PERFECT, PRESET_REFERENCE
 from monitoring.detector import TransitionDetector
 from monitoring.store import StrafeStore
 
+from database.schema import MIGRATIONS
+
+LATEST_SCHEMA = max(v for v, _ in MIGRATIONS)
+
 MS = 1000
 
 
@@ -142,7 +146,7 @@ def test_migration_from_version_1_keeps_data(isolated_data_dir, baseline_config)
     conn.commit()
     conn.close()
     db = Database()
-    assert db.schema_version() == 3
+    assert db.schema_version() == LATEST_SCHEMA
     row = db.query_one("SELECT context, auto_created FROM sessions")
     assert (row["context"], row["auto_created"]) == ("unspecified", 0)
     assert db.query_one("SELECT name FROM hardware_configs")["name"] == "Old"

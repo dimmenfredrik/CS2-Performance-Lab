@@ -162,24 +162,24 @@ class OverlayWindow(QWidget):
         color = QColor(CLASS_COLOR[cls]) if cls else QColor(theme.NEUTRAL)
 
         # panel, tinted with the result colour for a moment after each strafe
-        bg = QColor(13, 16, 22, 225)
+        bg = QColor(17, 19, 18, 225)
         if self._flash and cls:
-            bg = QColor(int(13 + color.red() * 0.28), int(16 + color.green() * 0.28), int(22 + color.blue() * 0.28), 235)
+            bg = QColor(int(17 + color.red() * 0.28), int(19 + color.green() * 0.28), int(18 + color.blue() * 0.28), 235)
         p.setPen(QPen(color if cls else QColor(theme.BORDER), 2))
         p.setBrush(bg)
-        p.drawRoundedRect(QRectF(1, 1, BASE_W - 2, height - 2), 10, 10)
+        p.drawRoundedRect(QRectF(1, 1, BASE_W - 2, height - 2), 14, 14)   # v1.07: soft corners like the app
         p.setPen(Qt.NoPen)
         p.setBrush(color)
-        p.drawRoundedRect(QRectF(1, 1, 12, height - 2), 6, 6)  # colour bar on the left edge
+        p.drawRoundedRect(QRectF(1, 1, 12, height - 2), 7, 7)  # colour bar on the left edge
 
         # A / D key states
         for i, key in enumerate(("A", "D")):
             rect = QRectF(24 + i * 44, 20, 38, 44)
             down = self.keys[key]
-            p.setPen(QPen(QColor(theme.ACCENT if down else theme.BORDER), 1.5))
-            p.setBrush(QColor(theme.ACCENT) if down else QColor(28, 34, 48))
+            p.setPen(QPen(QColor(theme.GOOD if down else theme.BORDER), 1.5))
+            p.setBrush(QColor(theme.GOOD) if down else QColor(theme.SURFACE_2))
             p.drawRoundedRect(rect, 7, 7)
-            p.setPen(QColor("#04121c") if down else QColor(theme.TEXT_DIM))
+            p.setPen(QColor(theme.BG) if down else QColor(theme.TEXT_DIM))
             p.setFont(self._font(18, True))
             p.drawText(rect, Qt.AlignCenter, key)
 

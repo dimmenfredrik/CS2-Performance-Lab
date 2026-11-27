@@ -193,4 +193,93 @@ CREATE TRIGGER no_delete_leetify BEFORE DELETE ON leetify_matches
 BEGIN SELECT RAISE(ABORT, 'Leetify match history cannot be deleted'); END;
 """,
     ),
+    (
+        5,
+        """
+-- Warmup Gate: one row per gaming day (see services/warmup_gate.py), computed from that
+-- day's first strafes. Stored as it was judged that day so the gate itself can later be
+-- checked against Leetify results. A new method_version adds rows; old rows stay.
+--   gate_day          local gaming day, YYYY-MM-DD (a day starts at 06:00 local time)
+--   abs_median_us     |median offset| of the window: distance from a perfect switch
+--   iqr_us            spread of the signed offset (75th - 25th percentile)
+--   overlap_rate      share of strafes with both keys down at once (0-1)
+--   verdict           too_few | no_baseline | normal | outside
+--   detail_json       ranges and the measures that were outside, as shown to the user
+CREATE TABLE warmup_checks (
+    id               INTEGER PRIMARY KEY,
+    gate_day         TEXT NOT NULL,
+    method_version   TEXT NOT NULL,
+    window_start_ms  INTEGER NOT NULL,
+    window_end_ms    INTEGER NOT NULL,
+    config_id        INTEGER REFERENCES hardware_configs(id),
+    n_strafes        INTEGER NOT NULL,
+    median_us        REAL,
+    abs_median_us    REAL,
+    iqr_us           REAL,
+    overlap_rate     REAL,
+    game_mode        TEXT,
+    map_name         TEXT,
+    verdict          TEXT NOT NULL CHECK (verdict IN ('too_few', 'no_baseline', 'normal', 'outside')),
+    detail_json      TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    UNIQUE (gate_day, method_version)
+);
+CREATE TRIGGER no_delete_warmup_checks BEFORE DELETE ON warmup_checks
+BEGIN SELECT RAISE(ABORT, 'Warmup checks cannot be deleted'); END;
+CREATE TRIGGER immutable_warmup_checks BEFORE UPDATE ON warmup_checks
+BEGIN SELECT RAISE(ABORT, 'Warmup checks are immutable; add a row with a new method_version'); END;
+
+-- Fast-loop A/B tests: one setting, two saved configurations, A B B A blocks per sitting.
+-- Block results are not stored here: each block is its own session, and its numbers are
+-- computed from that session's strafe_events when read.
+CREATE TABLE fast_loop_tests (
+    id             INTEGER PRIMARY KEY,
+    created_at     TEXT NOT NULL,
+    setting        TEXT NOT NULL CHECK (setting IN ('rapid_trigger', 'sensitivity', 'actuation', 'other')),
+    description    TEXT NOT NULL DEFAULT '',
+    config_a_id    INTEGER NOT NULL REFERENCES hardware_configs(id),
+    config_b_id    INTEGER NOT NULL REFERENCES hardware_configs(id),
+    block_seconds  INTEGER NOT NULL DEFAULT 210,
+    min_days       INTEGER NOT NULL DEFAULT 3,
+    status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'abandoned')),
+    ended_at       TEXT,
+    CHECK (config_a_id <> config_b_id)
+);
+CREATE TABLE fast_loop_blocks (
+    id             INTEGER PRIMARY KEY,
+    test_id        INTEGER NOT NULL REFERENCES fast_loop_tests(id),
+    gate_day       TEXT NOT NULL,
+    sitting_index  INTEGER NOT NULL,
+    block_index    INTEGER NOT NULL CHECK (block_index BETWEEN 0 AND 3),
+    arm            TEXT NOT NULL CHECK (arm IN ('A', 'B')),
+    config_id      INTEGER NOT NULL REFERENCES hardware_configs(id),
+    session_id     INTEGER REFERENCES sessions(id),
+    started_at     TEXT NOT NULL,
+    ended_at       TEXT,
+    status         TEXT NOT NULL DEFAULT 'running'
+                   CHECK (status IN ('running', 'done', 'interrupted', 'setup_uncertain')),
+    UNIQUE (test_id, gate_day, sitting_index, block_index)
+);
+CREATE INDEX idx_fast_loop_blocks_test ON fast_loop_blocks(test_id);
+CREATE TRIGGER no_delete_fast_loop_tests BEFORE DELETE ON fast_loop_tests
+BEGIN SELECT RAISE(ABORT, 'Fast-loop tests cannot be deleted; mark them abandoned'); END;
+CREATE TRIGGER no_delete_fast_loop_blocks BEFORE DELETE ON fast_loop_blocks
+BEGIN SELECT RAISE(ABORT, 'Fast-loop blocks cannot be deleted'); END;
+CREATE TRIGGER immutable_fast_loop_test_core BEFORE UPDATE OF setting, config_a_id, config_b_id, created_at
+    ON fast_loop_tests
+BEGIN SELECT RAISE(ABORT, 'A test keeps its setting and configurations; start a new test instead'); END;
+CREATE TRIGGER immutable_fast_loop_block_core BEFORE UPDATE OF test_id, gate_day, sitting_index, block_index,
+    arm, config_id ON fast_loop_blocks
+BEGIN SELECT RAISE(ABORT, 'A block keeps its arm and configuration'); END;
+""",
+    ),
+    (
+        6,
+        """
+-- What CS2 reported (Game State Integration) when a session was opened automatically.
+-- game_mode is stored raw (e.g. 'deathmatch', 'competitive'); NULL = unknown / not reported.
+ALTER TABLE sessions ADD COLUMN game_mode TEXT;
+ALTER TABLE sessions ADD COLUMN map_name TEXT;
+""",
+    ),
 ]

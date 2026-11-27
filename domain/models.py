@@ -153,6 +153,18 @@ class HardwareConfig:
 
     # ---- derived values ------------------------------------------------
     @property
+    def label(self) -> str:
+        """Readable name from the key values, e.g. '0.35mm · RT 0.70/0.40 · 600 eDPI'."""
+        kb = self.keyboard
+        if kb.is_uniform():
+            k = kb.keys["W"]
+            keys = f"{k.actuation_mm:.2f}mm · " + (f"RT {k.rt_press_mm:.2f}/{k.rt_release_mm:.2f}"
+                                                   if k.rapid_trigger else "RT off")
+        else:
+            keys = "Per-key"
+        return f"{keys} · {self.edpi:g} eDPI"
+
+    @property
     def edpi(self) -> float:
         return self.cs2.sensitivity * self.mouse.dpi
 

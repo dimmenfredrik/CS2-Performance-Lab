@@ -11,14 +11,16 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QHBoxLayout,
-                               QLineEdit, QMessageBox, QPushButton, QSpinBox, QWidget)
+                               QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 from core.paths import data_dir
 from core.settings import hardware_profiles
 from cs2 import config_manager as cs2cfg
 from domain.models import (MOVEMENT_KEYS, CS2Config, HardwareConfig, KeyConfig, MouseConfig, ValidationError,
                            WootingConfig)
-from interface.widgets.common import Card, Page, fill_table, label, make_table, short_time
+from interface import ds
+from interface.widgets.common import Card, Collapsible, Page, fill_table, header_row, label, make_table, short_time
+from interface.widgets.instruments import Travel
 from services.context import AppContext
 
 log = logging.getLogger(__name__)
@@ -96,6 +98,12 @@ class KeyRow:
         self._sync()
 
 
+def _auto_name(name: str) -> bool:
+    """Names the app generated itself ('Config 19394f') say nothing; they are not shown."""
+    import re
+    return bool(re.fullmatch(r"Config [0-9a-f]{6}", name or ""))
+
+
 def tidy_form(form: QFormLayout, max_width: int = 340) -> QFormLayout:
     for i in range(form.rowCount()):
         item = form.itemAt(i, QFormLayout.FieldRole)
@@ -105,28 +113,153 @@ def tidy_form(form: QFormLayout, max_width: int = 340) -> QFormLayout:
 
 
 class HardwareSettingsPage(Page):
+    """v1.07 layout: the current setup as a locked-in instrument card (A / D keycaps, 0–4 mm travel, mouse and
+    sensitivity specs) with its actions attached; the editor opens from 'Edit this setup'; setup history and
+    app settings below."""
     config_changed = Signal()
 
-    def __init__(self, ctx: AppContext):
-        super().__init__("Hardware & Settings",
-                         "Record the settings you are actually using. Changing values here does NOT change your "
-                         "keyboard, mouse or CS2 — apply them in Wootility, the Endgame Gear tool and CS2 first, "
-                         "then save. Every saved configuration is kept permanently and can be restored.")
+    def __init__(self, ctx: AppContext, feedback=None):
+        super().__init__("Hardware & Settings", help_text=(
+            "Record the settings you actually use. Changing values here does NOT change your keyboard, mouse or "
+            "CS2: apply them in Wootility, the Endgame Gear tool and CS2 first, then save. Every saved "
+            "configuration is kept permanently and can be restored."))
         self.ctx = ctx
-        self._build_cs2()
-        self._build_mouse()
-        self._build_keyboard()
-        self._build_save()
+        self.feedback = feedback
+        self.since_chip = self.add_header(ds.Chip("", ""))
+        self._build_locked()
+
+        # the editor: hidden until 'Edit this setup'
+        self.editor = QWidget()
+        ev = QVBoxLayout(self.editor)
+        ev.setContentsMargins(0, 0, 0, 0)
+        ev.setSpacing(ds.S3)
+        page_add = self.add
+        self.add = lambda w, stretch=0: (ev.addWidget(w, stretch), w)[1]   # builders below add into the editor
+        try:
+            self._build_cs2()
+            self._build_mouse()
+            self._build_keyboard()
+            self._build_save()
+        finally:
+            del self.add
+        page_add(self.editor)
+        self.editor.setVisible(False)
+
         self._build_library()
-        self._build_data()
+        self._build_app_settings()
+        # soft grouped style, as on the other tabs: 18 px cards, capsule buttons
+        from PySide6.QtWidgets import QFrame as _QF
+        cards = [w for w in self.findChildren(_QF) if w.objectName() == "Card"]
+        buttons = [w for w in self.findChildren(QPushButton) if w.objectName() == "Quiet"]
+        ds.soften(*cards, *buttons)
+        from core.version import VERSION
+        self.add(label(f"CS2 Performance Lab v{VERSION} · Database: {ctx.db.path}", "Caption", wrap=True))
         current = ctx.configs.current()
         self.load_into_editor(current.config if current else HardwareConfig())
         self.refresh()
 
+    # ---- locked-in card -------------------------------------------------------
+    def _build_locked(self) -> None:
+        card = ds.VerdictCard(ds.MINT, "Locked in · current setup", "saved settings — the app never writes to Wootility",
+                              soft=True)
+        self.locked = card
+        body = card.add_body((ds.S4, ds.S4, ds.S4, ds.S3), ds.S5, "h")
+        self.travel = {}
+        self.caps = {}
+        for key in "AD":
+            kc = ds.Keycap(key, "", None, 64)
+            tr = Travel()
+            self.caps[key], self.travel[key] = kc, tr
+            body.addLayout(ds.box("h", ds.S3, (0, 0, 0, 0), (kc, 0), tr))
+        body.addWidget(ds.vline())
+        specs = QVBoxLayout()
+        specs.setSpacing(ds.S2)
+        specs.addWidget(ds.micro("Wooting 60HE+ · A and D"))
+        self.kb_big = ds.t("", 28, ds.T1, 800)
+        self.kb_line = ds.t("", ds.BODY, ds.T2, wrap=True)
+        specs.addWidget(self.kb_big)
+        specs.addWidget(self.kb_line)
+        specs.addSpacing(ds.S3)
+        specs.addWidget(ds.micro("Endgame Gear OP1 8K V2 · CS2"))
+        self.spec_edpi = ds.t("", 28, ds.T1, 800)
+        self.spec_dpi = ds.t("", ds.BODY + 2, ds.T2, 700, mono=True)
+        self.spec_cm = ds.t("", ds.BODY + 2, ds.T2, 700, mono=True)
+        self.spec_hz = ds.t("", ds.BODY + 2, ds.T2, 700, mono=True)
+        specs.addLayout(ds.box("h", ds.S5, (0, 0, 0, 0),
+                               ds.box("v", 2, (0, 0, 0, 0), self.spec_edpi, ds.t("eDPI", ds.MICRO + 1, ds.T3)),
+                               ds.box("v", 2, (0, 0, 0, 0), self.spec_dpi, ds.t("DPI · sens", ds.MICRO + 1, ds.T3)),
+                               ds.box("v", 2, (0, 0, 0, 0), self.spec_cm, ds.t("per 360°", ds.MICRO + 1, ds.T3)),
+                               ds.box("v", 2, (0, 0, 0, 0), self.spec_hz, ds.t("polling", ds.MICRO + 1, ds.T3)),
+                               "stretch"))
+        specs.addStretch(1)
+        body.addLayout(specs, 1)
+        # the setup's own actions: an inset footer, concentric with the card
+        foot = ds.DTile(pad=(ds.S2, ds.S2, ds.S3, ds.S2), spacing=0)
+        self.edit_setup_btn = ds.QuietButton("sliders", "Edit this setup", lambda: self.set_editing(not self.editor.isVisible()))
+        self.detect_quick = ds.QuietButton("check", "Detect from CS2 config", self._detect_quick,
+                                           "Reads your saved CS2 settings (read-only). Never edits game files.")
+        self.input_check = ds.QuietButton("hardware", "Physical input check", self._input_check)
+        self.locked_note = ds.t("Saving a change starts a new setup — its sessions are compared separately.",
+                                ds.MICRO + 1, ds.T3)
+        foot.body.addLayout(ds.box("h", ds.S2, (0, 0, 0, 0), self.edit_setup_btn, self.detect_quick, self.input_check,
+                                   "stretch", self.locked_note))
+        card.inset(foot)
+        self.add(card)
+        self.empty_setup = ds.t("No setup saved yet. Press 'Edit this setup', enter what you use, then save.",
+                                ds.BODY, ds.T3, wrap=True)
+        self.add(self.empty_setup)
+
+    def set_editing(self, on: bool) -> None:
+        self.editor.setVisible(on)
+        self.edit_setup_btn.setText("Close editor" if on else "Edit this setup")
+
+    def _detect_quick(self) -> None:
+        self.set_editing(True)
+        self.detect_cs2()
+
+    def _input_check(self) -> None:
+        w = self.window()
+        if hasattr(w, "_open_tune"):
+            w._open_tune()
+
+    def _refresh_locked(self) -> None:
+        from interface.setup_text import active_since, key_line
+        current = self.ctx.configs.current()
+        self.locked.setVisible(current is not None)
+        self.empty_setup.setVisible(current is None)
+        if current is None:
+            self.since_chip.set_text("No setup saved yet")
+            return
+        cfg = current.config
+        for key in "AD":
+            k = cfg.keyboard.keys[key]
+            self.caps[key].set_state(sub=f"{k.actuation_mm:.2f}")
+            rt = k.rapid_trigger and k.rt_press_mm is not None and k.rt_release_mm is not None
+            self.travel[key].set_values(k.actuation_mm, k.rt_press_mm if rt else None, k.rt_release_mm if rt else None)
+        a, d = cfg.keyboard.keys["A"], cfg.keyboard.keys["D"]
+        if a.actuation_mm == d.actuation_mm:
+            self.kb_big.setText(f"{a.actuation_mm:.2f} mm actuation")
+        else:
+            self.kb_big.setText(f"A {a.actuation_mm:.2f} · D {d.actuation_mm:.2f} mm")
+        same_wasd = cfg.keyboard.is_uniform()
+        if a == d:
+            line = key_line(a).split(" · ", 1)[1] if " · " in key_line(a) else ""
+            self.kb_line.setText(("Rapid Trigger " + line.replace("RT ", "") if line.startswith("RT ") else line)
+                                 + (" · same on W A S D" if same_wasd else ""))
+        else:
+            self.kb_line.setText(f"A {key_line(a)}\nD {key_line(d)}")
+        self.spec_edpi.setText(f"{cfg.edpi:g}")
+        self.spec_dpi.setText(f"{cfg.mouse.dpi} · {cfg.cs2.sensitivity:g}")
+        self.spec_cm.setText(f"{cfg.cm_per_360:.1f} cm")
+        self.spec_hz.setText(f"{cfg.mouse.polling_hz} Hz")
+        since = active_since(self.ctx.db, current.id)
+        n = self.ctx.db.query_one("SELECT COUNT(*) AS n FROM sessions WHERE config_id = ?", (current.id,))["n"]
+        self.since_chip.set_text((f"Active since {since:%d %b} · " if since else "") + f"{n} session{'s' if n != 1 else ''}")
+
     # ---- editor sections ----------------------------------------------
     def _build_cs2(self) -> None:
         card = Card()
-        card.body.addWidget(label("Counter-Strike 2", "SectionTitle"))
+        card.body.addLayout(header_row("Counter-Strike 2"))
         form = QFormLayout()
         self.sens = QDoubleSpinBox()
         self.sens.setRange(0.01, 8.0)
@@ -141,7 +274,8 @@ class HardwareSettingsPage(Page):
         detect_row = QHBoxLayout()
         self.detect_btn = QPushButton("Detect from CS2 config files")
         self.detect_btn.clicked.connect(self.detect_cs2)
-        self.detect_result = label("Reads your saved CS2 settings (read-only). Never edits game files.", "Dim", wrap=True)
+        self.detect_btn.setToolTip("Reads your saved CS2 settings (read-only). Never edits game files.")
+        self.detect_result = label("", "Caption", wrap=True)
         detect_row.addWidget(self.detect_btn)
         detect_row.addWidget(self.detect_result, 1)
         form.addRow("Sensitivity", self.sens)
@@ -155,9 +289,8 @@ class HardwareSettingsPage(Page):
 
     def _build_mouse(self) -> None:
         card = Card()
-        card.body.addWidget(label("Endgame Gear OP1 8K V2", "SectionTitle"))
-        card.body.addWidget(label("Held constant during Phase 1. Unknown is a valid answer — it is better than "
-                                  "guessing.", "Dim", wrap=True))
+        card.body.addLayout(header_row("Endgame Gear OP1 8K V2", help_text=(
+            "Held constant during Phase 1. 'Unknown' is a valid answer and better than guessing.")))
         form = QFormLayout()
         prof = hardware_profiles()["mouse"]
         self.dpi = QSpinBox()
@@ -181,23 +314,26 @@ class HardwareSettingsPage(Page):
         self.epp = tri_combo(None)
         form.addRow("DPI", self.dpi)
         form.addRow("Polling rate", self.polling)
-        form.addRow("Firmware version", self.mouse_fw)
-        form.addRow("Motion sync", self.motion_sync)
-        form.addRow("Lift-off distance", self.lod)
-        form.addRow("Angle snapping", self.angle_snap)
-        form.addRow("Debounce", self.debounce)
-        form.addRow("Windows pointer speed (1–20, default 10)", self.pointer)
-        form.addRow("Enhance pointer precision", self.epp)
         card.body.addLayout(tidy_form(form))
+        self.mouse_advanced = Collapsible("Advanced mouse details")
+        adv = QFormLayout()
+        adv.addRow("Firmware version", self.mouse_fw)
+        adv.addRow("Motion sync", self.motion_sync)
+        adv.addRow("Lift-off distance", self.lod)
+        adv.addRow("Angle snapping", self.angle_snap)
+        adv.addRow("Debounce", self.debounce)
+        adv.addRow("Windows pointer speed (1–20, default 10)", self.pointer)
+        adv.addRow("Enhance pointer precision", self.epp)
+        self.mouse_advanced.body.addLayout(tidy_form(adv))
+        card.body.addWidget(self.mouse_advanced)
         self.dpi.valueChanged.connect(self._update_derived)
         self.add(card)
 
     def _build_keyboard(self) -> None:
         card = Card()
-        card.body.addWidget(label("Wooting 60HE+ — movement keys", "SectionTitle"))
-        card.body.addWidget(label("Enter the values exactly as shown in Wootility for the profile you're using. "
-                                  "Snap Tap / SOCD is intentionally not part of experiments (Valve servers kick "
-                                  "for it).", "Dim", wrap=True))
+        card.body.addLayout(header_row("Wooting 60HE+ · movement keys", help_text=(
+            "Enter the values exactly as shown in Wootility for the profile you're using. Snap Tap / SOCD is "
+            "intentionally not part of experiments (Valve servers kick for it).")))
         top = QHBoxLayout()
         self.uniform = QCheckBox("Same settings for W, A, S, D")
         self.uniform.setChecked(True)
@@ -229,10 +365,12 @@ class HardwareSettingsPage(Page):
 
     def _build_save(self) -> None:
         card = Card()
-        card.body.addWidget(label("Save configuration", "SectionTitle"))
+        card.body.addLayout(header_row("Save configuration", help_text=(
+            "Saves the values above as your current configuration. A name is optional: configurations are shown "
+            "by their key values, e.g. '0.35mm · RT 0.70/0.40 · 600 eDPI'.")))
         row = QHBoxLayout()
         self.cfg_name = QLineEdit()
-        self.cfg_name.setPlaceholderText("Name, e.g. 'Baseline — current setup'")
+        self.cfg_name.setPlaceholderText("Name (optional)")
         self.cfg_notes = QLineEdit()
         self.cfg_notes.setPlaceholderText("Notes (optional)")
         self.save_btn = QPushButton("Save as current configuration")
@@ -247,43 +385,112 @@ class HardwareSettingsPage(Page):
         self.add(card)
 
     def _build_library(self) -> None:
+        # folds away like the other tabs' secondary lists; the header carries the count
+        self.lib_disc = ds.Disclosure("Setup history", "")
+        self.add(self.lib_disc)
         card = Card()
-        card.body.addWidget(label("Configuration library", "SectionTitle"))
-        card.body.addWidget(label("All configurations ever saved. They cannot be deleted, so every past result "
-                                  "stays attributable.", "Dim", wrap=True))
-        self.lib_table = make_table(["ID", "Name", "Settings", "Created", "Valid trials", "Sessions", "Current"])
+        card.body.addWidget(ds.t("Every saved setup keeps its own sessions; none can be deleted.", ds.MICRO + 1, ds.T3))
+        self.lib_table = make_table(["Configuration", "Details", "Name", "Created", "Sessions", "Current"])
         card.body.addWidget(self.lib_table)
         btns = QHBoxLayout()
-        self.load_btn = QPushButton("Load into editor")
-        self.load_btn.clicked.connect(self._load_selected)
-        self.restore_btn = QPushButton("Restore selected as current…")
-        self.restore_btn.clicked.connect(self._restore_selected)
-        self.restore_prev_btn = QPushButton("Restore previous working config…")
-        self.restore_prev_btn.clicked.connect(self._restore_previous)
+        btns.setSpacing(ds.S2)
+        self.load_btn = ds.QuietButton("sliders", "Load into editor", self._load_selected)
+        self.restore_btn = ds.QuietButton("check", "Restore selected as current…", self._restore_selected)
+        self.restore_prev_btn = ds.QuietButton("routine", "Restore previous working setup…", self._restore_previous)
         for b in (self.load_btn, self.restore_btn, self.restore_prev_btn):
             btns.addWidget(b)
         btns.addStretch(1)
         card.body.addLayout(btns)
-        card.body.addWidget(label("Configuration history", "SectionTitle"))
+        self.history_fold = Collapsible("Change log")
         self.hist_table = make_table(["When", "Event", "Configuration", "Note"])
-        card.body.addWidget(self.hist_table)
+        self.history_fold.body.addWidget(self.hist_table)
+        card.body.addWidget(self.history_fold)
+        self.lib_disc.body.addWidget(card)
+        self.lib_card = card
+
+    def _build_app_settings(self) -> None:
+        head, _ = ds.section_head("App settings")
+        self.add_layout(head)
+        card = Card(padding=ds.S3)
+        card.body.setSpacing(0)
+
+        def small(text: str, on_click) -> QPushButton:
+            b = QPushButton(text)
+            b.setObjectName("Small")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False: on_click())
+            return b
+
+        def row(title: str, fold: Optional[Collapsible] = None, action: Optional[QPushButton] = None):
+            """One settings row: title, value, and (for an editable row) a small Edit button that opens the
+            row's panel underneath — the fold's own '▸ title' line is hidden so each fact is one row."""
+            value = ds.t("", ds.BODY - 1, ds.T3)
+            if fold is not None:
+                fold.toggle.hide()
+                fold.body.setContentsMargins(0, 0, 0, ds.S2)
+                action = small("Edit", fold.toggle.toggle)
+                fold.toggle.toggled.connect(lambda on, b=action: b.setText("Done" if on else "Edit"))
+            line = ds.box("h", ds.S3, (0, 10, 0, 10), ds.t(title, ds.BODY - 1, ds.T1, 600), "stretch", value,
+                          action)
+            card.body.addLayout(line)
+            if fold is not None:
+                card.body.addWidget(fold)
+            return value
+
+        self.ov_fold = Collapsible("Overlay, hotkeys and sound")
+        if self.feedback is not None:
+            from interface.feedback_panel import FeedbackPanel
+            self.feedback_panel = FeedbackPanel(self.feedback)
+            self.ov_fold.body.addWidget(self.feedback_panel)
+            self.feedback.settings_changed.connect(self._refresh_app_settings)
+        self.ov_value = row("Overlay", self.ov_fold if self.feedback is not None else None)
+        card.body.addWidget(ds.hline())
+        self.snd_value = row("Sound")
+        card.body.addWidget(ds.hline())
+        self.gsi_value = row("CS2 integration")
+        card.body.addWidget(ds.hline())
+        from interface.leetify_card import LeetifyConnectionCard
+        self.leetify_card = LeetifyConnectionCard(self.ctx)
+        self.leetify_fold = Collapsible("Steam64 ID and API key")
+        self.leetify_fold.body.addWidget(self.leetify_card)
+        self.lt_value = row("Leetify", self.leetify_fold)
+        card.body.addWidget(ds.hline())
+        self.data_value = row("Data", action=small("Back up now", self._backup))
+        self.data_size = self.data_value          # one line: disk use (set in refresh)
+        self.backup_status = label("", "Caption", wrap=True)
+        card.body.addWidget(self.backup_status)
+        self.backup_status.hide()                 # shown once a backup has been written
         self.add(card)
 
-    def _build_data(self) -> None:
-        card = Card()
-        card.body.addWidget(label("Data safety", "SectionTitle"))
-        card.body.addWidget(label(f"Data folder: {data_dir()}", "Dim", wrap=True))
-        self.data_size = label("", "Dim", wrap=True)
-        card.body.addWidget(self.data_size)
-        row = QHBoxLayout()
-        b = QPushButton("Back up database now")
-        b.clicked.connect(self._backup)
-        row.addWidget(b)
-        row.addStretch(1)
-        card.body.addLayout(row)
-        self.backup_status = label("A backup is also made automatically once a day when the app starts; the newest 7 are kept.", "Dim", wrap=True)
-        card.body.addWidget(self.backup_status)
-        self.add(card)
+    def _refresh_app_settings(self) -> None:
+        import json as _json
+        if self.feedback is not None:
+            s = self.feedback.settings
+            self.ov_value.setText(f"{'On' if s.overlay_enabled else 'Off'} · {s.mode} · {s.opacity:.0%} opacity · "
+                                  f"toggle {s.hotkey_overlay}")
+            self.snd_value.setText(f"On · {s.sound_volume} %" if s.sound_enabled else "Off")
+        else:
+            self.ov_value.setText("—")
+            self.snd_value.setText("—")
+        row = self.ctx.db.query_one("SELECT value FROM user_settings WHERE key = 'gsi'")
+        try:
+            port = _json.loads(row["value"]).get("port") if row else None
+        except (ValueError, AttributeError):
+            port = None
+        self.gsi_value.setText(f"Game-state integration on port {port} · live status on the Dashboard" if port
+                               else "Game-state integration sets itself up when CS2 is found")
+        from services import leetify_service
+        cfg = leetify_service.load_config(self.ctx.db)
+        info = leetify_service.last_sync(self.ctx.db)
+        if cfg is None:
+            self.lt_value.setText("Not connected")
+        elif info:
+            import datetime as _dt
+            when = _dt.datetime.fromtimestamp(info["at"]).strftime("%d %b %H:%M")
+            self.lt_value.setText(f"Connected · last sync {when}" + ("" if info.get("ok") else " (failed)"))
+        else:
+            self.lt_value.setText("Connected · not synced yet")
+        self.data_value.setToolTip("Daily automatic backup; the newest 7 are kept.")
 
     # ---- editor <-> model ---------------------------------------------
     def _sync_uniform(self) -> None:
@@ -407,7 +614,7 @@ class HardwareSettingsPage(Page):
             return
         cid = self.ctx.configs.save_and_set_current(cfg, self.cfg_name.text(), self.cfg_notes.text())
         stored = self.ctx.configs.get(cid)
-        self.save_status.setText(f"Saved and set as current: '{stored.name}' (#{cid}).")
+        self.save_status.setText(f"Saved and set as current: {stored.config.label}.")
         self.cfg_name.clear()
         self.cfg_notes.clear()
         self.refresh()
@@ -424,7 +631,7 @@ class HardwareSettingsPage(Page):
         cid = self._selected_id()
         if cid is not None:
             self.load_into_editor(self.ctx.configs.get(cid).config)
-            self.save_status.setText(f"Loaded configuration #{cid} into the editor (not saved or applied).")
+            self.save_status.setText(f"Loaded {self.ctx.configs.label(cid)} into the editor (not saved or applied).")
 
     def _restore(self, cid: int) -> None:
         if self.ctx.sessions.active_session():
@@ -434,13 +641,13 @@ class HardwareSettingsPage(Page):
         current = self.ctx.configs.current()
         changes = target.config.diff(current.config) if current else []
         steps = "\n  ".join(changes[:25]) or "(no setting differences)"
-        msg = (f"Restore '{target.name}' (#{cid}) as the current configuration?\n\n"
+        msg = (f"Restore {target.config.label} as the current configuration?\n\n"
                f"Apply these changes on your hardware/in CS2 yourself:\n  {steps}\n\n"
                "Press Yes once they are applied.")
         if QMessageBox.question(self, "Restore configuration", msg) == QMessageBox.Yes:
             self.ctx.configs.restore(cid)
             self.load_into_editor(target.config)
-            self.save_status.setText(f"Restored '{target.name}' as current.")
+            self.save_status.setText(f"Restored {target.config.label} as current.")
             self.refresh()
             self.config_changed.emit()
 
@@ -460,6 +667,7 @@ class HardwareSettingsPage(Page):
         try:
             path = self.ctx.db.backup(reason="manual")
             self.backup_status.setText(f"Backup written: {path}")
+            self.backup_status.show()
         except Exception as e:
             log.exception("Manual backup failed")
             QMessageBox.critical(self, "Backup failed", str(e))
@@ -468,18 +676,29 @@ class HardwareSettingsPage(Page):
     def refresh(self) -> None:
         configs = self.ctx.configs.list_configs()
         current_id = self.ctx.configs.current_id()
+        self.lib_table.setMinimumHeight(0)
         fill_table(self.lib_table, [
-            (c["id"], c["name"], f"sens {c['config'].cs2.sensitivity:g} · {c['config'].mouse.dpi} DPI · "
-             f"{c['config'].mouse.polling_hz} Hz · {c['config'].keyboard.summary()}",
-             short_time(c["created_at"]), c["n_trials"], c["n_sessions"], "●" if c["id"] == current_id else "")
+            (c["label"], f"sens {c['config'].cs2.sensitivity:g} · {c['config'].mouse.dpi} DPI · "
+             f"{c['config'].mouse.polling_hz} Hz",
+             "" if _auto_name(c["name"]) else c["name"],
+             short_time(c["created_at"]), c["n_all_sessions"], "●" if c["id"] == current_id else "")
             for c in configs
         ], user_data=[c["id"] for c in configs])
+        self.lib_disc.set_summary(f"{len(configs)} saved setup{'s' if len(configs) != 1 else ''} · load, restore, "
+                                  "change log")
+        t = self.lib_table
+        t.setFixedHeight(t.horizontalHeader().height() + 38 * max(min(len(configs), 8), 1) + 4)
+        labels = {c["id"]: c["label"] for c in configs}
         fill_table(self.hist_table, [
-            (short_time(h["created_at"]), h["event_type"].replace("_", " "), f"#{h['config_id']} {h['name']}", h["note"])
+            (short_time(h["created_at"]), h["event_type"].replace("_", " "), labels.get(h["config_id"], h["name"]),
+             h["note"])
             for h in self.ctx.configs.history()
         ])
+        self.leetify_card.refresh()
+        self._refresh_locked()
+        self._refresh_app_settings()
         self.restore_prev_btn.setEnabled(self.ctx.configs.previous_id() is not None)
         size = self.ctx.db.size_bytes()
         n = self.ctx.db.query_one("SELECT COUNT(*) AS n FROM strafe_events")["n"]
-        self.data_size.setText(f"Disk use: database {size['database'] / 1e6:.2f} MB ({n:,} strafe measurements) · "
-                               f"backups {size['backups'] / 1e6:.2f} MB")
+        self.data_size.setText(f"Database {size['database'] / 1e6:.1f} MB · {n:,} strafes · backups "
+                               f"{size['backups'] / 1e6:.1f} MB".replace(",", " "))

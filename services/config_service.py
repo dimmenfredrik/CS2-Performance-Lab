@@ -105,7 +105,8 @@ class ConfigManager:
             SELECT c.*,
                    (SELECT COUNT(*) FROM trials t WHERE t.config_id = c.id AND t.flagged_invalid = 0) AS n_trials,
                    (SELECT COUNT(DISTINCT t.session_id) FROM trials t WHERE t.config_id = c.id AND t.flagged_invalid = 0) AS n_sessions,
-                   (SELECT MAX(e.created_at) FROM config_events e WHERE e.config_id = c.id) AS last_activated
+                   (SELECT MAX(e.created_at) FROM config_events e WHERE e.config_id = c.id) AS last_activated,
+                   (SELECT COUNT(*) FROM sessions s WHERE s.config_id = c.id) AS n_all_sessions
             FROM hardware_configs c ORDER BY c.id DESC
             """
         )
@@ -114,7 +115,36 @@ class ConfigManager:
             d = dict(r)
             d["config"] = HardwareConfig.from_json(r["config_json"])
             out.append(d)
+        labels = self._labels_for(out)
+        for d in out:
+            d["label"] = labels[d["id"]]
         return out
+
+    @staticmethod
+    def _labels_for(items: list[dict]) -> dict[int, str]:
+        """id -> readable label. Two configs with the same key values get told apart by polling rate, then by id."""
+        base = {d["id"]: d["config"].label for d in items}
+        counts: dict[str, int] = {}
+        for lb in base.values():
+            counts[lb] = counts.get(lb, 0) + 1
+        out = {}
+        for d in items:
+            lb = base[d["id"]]
+            if counts[lb] > 1:
+                lb += f" · {d['config'].mouse.polling_hz} Hz"
+            out[d["id"]] = lb
+        seen: dict[str, int] = {}
+        for lb in out.values():
+            seen[lb] = seen.get(lb, 0) + 1
+        return {cid: (lb if seen[lb] == 1 else f"{lb} (#{cid})") for cid, lb in out.items()}
+
+    def labels(self) -> dict[int, str]:
+        """Readable label for every configuration (internal ids stay in the database)."""
+        rows = self.db.query("SELECT id, config_json FROM hardware_configs")
+        return self._labels_for([{"id": r["id"], "config": HardwareConfig.from_json(r["config_json"])} for r in rows])
+
+    def label(self, config_id: Optional[int]) -> str:
+        return self.labels().get(config_id, "—") if config_id is not None else "—"
 
     def history(self, limit: int = 200) -> list[dict]:
         rows = self.db.query(

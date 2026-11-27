@@ -18,7 +18,8 @@ log = logging.getLogger(__name__)
 
 # Session contexts. baseline = reference pool for config comparisons; deathmatch / warmup = tracked but
 # excluded from baseline stats. drill = standardized routine; free_play = ordinary play (legacy).
-CONTEXTS = ("unspecified", "drill", "free_play", "baseline", "deathmatch", "warmup")
+# match = competitive / Premier / Wingman, set automatically from CS2's game state.
+CONTEXTS = ("unspecified", "drill", "free_play", "baseline", "deathmatch", "warmup", "match")
 
 # Human-readable labels and descriptions for the UI session type picker
 CONTEXT_META = {
@@ -74,7 +75,8 @@ class SessionManager:
         return dict(row) if row else None
 
     def start(self, config_id: int, stage: str = "unassigned", notes: str = "", *,
-              context: str = "unspecified", auto_created: bool = False) -> int:
+              context: str = "unspecified", auto_created: bool = False,
+              game_mode: Optional[str] = None, map_name: Optional[str] = None) -> int:
         if stage not in STAGES:
             raise ValueError(f"Unknown stage '{stage}'")
         if context not in CONTEXTS:
@@ -82,9 +84,11 @@ class SessionManager:
         if self.active_session():
             raise SessionError("A session is already active — end it first")
         cur = self.db.execute(
-            """INSERT INTO sessions(uuid, started_at, status, stage, config_id, notes, context, auto_created)
-               VALUES (?,?,?,?,?,?,?,?)""",
-            (str(uuid.uuid4()), utc_now(), "active", stage, config_id, notes, context, int(auto_created)),
+            """INSERT INTO sessions(uuid, started_at, status, stage, config_id, notes, context, auto_created,
+                                    game_mode, map_name)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (str(uuid.uuid4()), utc_now(), "active", stage, config_id, notes, context, int(auto_created),
+             game_mode, map_name),
         )
         log.info("Started session %s (config %s, stage %s)", cur.lastrowid, config_id, stage)
         return cur.lastrowid
@@ -159,4 +163,11 @@ class SessionManager:
                ORDER BY s.id DESC LIMIT ?""",
             (limit,),
         )
-        return [dict(r) for r in rows]
+        from services.config_service import ConfigManager
+        labels = ConfigManager(self.db).labels()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["config_label"] = labels.get(d["config_id"], d["config_name"])
+            out.append(d)
+        return out

@@ -20,6 +20,13 @@ from typing import Callable, Optional, Sequence
 
 import numpy as np
 
+# Disabled on 16 Nov 2026 by the anti-cheat guardrail: the app never injects synthetic input
+# (SendInput / keybd_event), even a key nothing uses and even with CS2 closed. Past results stay
+# in the database. The physical input check (real key presses) still measures timing.
+ENABLED = False
+DISABLED_REASON = ("The software timing check is disabled: it works by generating synthetic key presses, "
+                   "which the app no longer does under any circumstances. Use the physical input check instead.")
+
 INTERVALS_MS = (1, 2, 3, 5, 8, 12, 20)
 VK_F24 = 0x87
 
@@ -80,6 +87,8 @@ def cs2_is_running() -> bool:  # pragma: no cover - Windows only
 
 def inject(n_pairs: int = 210, should_stop: Callable[[], bool] = lambda: False) -> list[tuple[int, int]]:  # pragma: no cover
     """Press/release F24 n_pairs times. Returns [(t_down_us, t_up_us)] on the same clock the capture uses."""
+    if not ENABLED:
+        raise RuntimeError(DISABLED_REASON)
     import ctypes
     from ctypes import wintypes
 

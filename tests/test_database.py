@@ -5,6 +5,10 @@ import pytest
 from database.database import Database
 from services.session_service import Measurement
 
+from database.schema import MIGRATIONS
+
+LATEST_SCHEMA = max(v for v, _ in MIGRATIONS)
+
 
 def _seed(ctx, cfg):
     cid = ctx.configs.save_and_set_current(cfg, "Baseline")
@@ -14,7 +18,7 @@ def _seed(ctx, cfg):
 
 
 def test_schema_created_and_versioned(ctx):
-    assert ctx.db.schema_version() == 3
+    assert ctx.db.schema_version() == LATEST_SCHEMA
     tables = {r["name"] for r in ctx.db.query("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"hardware_configs", "config_events", "sessions", "trials", "measurements", "strafe_events",
             "user_settings", "capture_selftests"} <= tables
@@ -24,7 +28,7 @@ def test_reopen_does_not_reapply_migrations(ctx):
     path = ctx.db.path
     ctx.close()
     db = Database(path)
-    assert db.schema_version() == 3
+    assert db.schema_version() == LATEST_SCHEMA
     db.close()
 
 
