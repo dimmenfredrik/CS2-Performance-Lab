@@ -5,6 +5,18 @@ Each version comes in its own folder, `CS2_Performance_Lab_vX.YY`. Your data is 
 older folder as a fallback. An older version will refuse to open a database that a newer version has
 upgraded; a backup is made automatically before every upgrade.
 
+## v1.08 update 5 — `start.bat` installs Python itself when it's missing (28 Nov 2026)
+
+- A friend downloading a release no longer needs to install Python by hand first. `start.bat` now checks for
+  Python, and if it's not found, installs it automatically: `winget` if available, otherwise a silent,
+  per-user install of the official python.org build to `%LOCALAPPDATA%\Programs\CS2PerformanceLabPython` —
+  no admin rights required either way. Everything after that (the app's own libraries, then the app) runs
+  exactly as before.
+- If the automatic install can't complete (no internet, python.org unreachable, `winget` and the direct
+  download both fail), `start.bat` says so plainly and falls back to the original two-step manual
+  instructions, instead of leaving a cryptic error.
+- README's install section updated to match: download the release, double-click `start.bat`, that's it.
+
 ## v1.08 update 4 — Estimated "early shot" counter in movement telemetry (28 Nov 2026)
 
 - Layout, colors, spacing and card structure unchanged everywhere, including Optimizer, Setup Evidence and

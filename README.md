@@ -11,8 +11,16 @@ estimated early-shot counter are built.** See `CHANGELOG.md` for the version-by-
 
 ## Install (Windows 11)
 
-1. Install Python 3.11+ from python.org (tick "Add python.exe to PATH").
-2. Double-click **`start.bat`**. The first run installs the libraries (a few minutes); after that it starts the app directly. The libraries are stored once in `%LOCALAPPDATA%\\CS2PerformanceLab\\venv` and shared by every version folder, so a new version starts without reinstalling.
+1. [Download the latest release](https://github.com/dimmenfredrik/cs2-performance-lab/releases/latest) and unzip it anywhere.
+2. Double-click **`start.bat`**.
+
+That's it — no separate Python install needed. If Python isn't already on the PC, `start.bat` installs it for
+you first (via `winget`, or by downloading the official python.org installer if `winget` isn't available),
+to a per-user folder that needs no admin rights. After that it installs the app's own libraries (a few
+minutes, once) and starts the app. The libraries are stored once in `%LOCALAPPDATA%\\CS2PerformanceLab\\venv`
+and shared by every version folder, so a new version starts without reinstalling. If the automatic Python
+install can't run (no internet, or everything's blocked by policy on that PC), `start.bat` says so and gives
+the two-minute manual steps instead.
 
 Versions: each release is its own folder (`CS2_Performance_Lab_vX.YY`); see `CHANGELOG.md`. All versions share the same data.
 
