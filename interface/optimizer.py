@@ -201,8 +201,20 @@ class OptimizerPage(Page):
             self.where_line.setText(f"A → D {ds.signed(ad)} ms, D → A {ds.signed(da)} ms across your "
                                     f"{pooled['n_sessions']} play session{'' if pooled['n_sessions'] == 1 else 's'} "
                                     "on this setup.")
+        spread_ms = pooled.get("spread_ms")
         if a.experiments:
             self.where_next.setText(" ".join(e.test for e in a.experiments) + " " + W.EXPECTATION)
+        elif ad is not None and da is not None:
+            spread_bit = f"~{spread_ms:.0f} ms" if spread_ms is not None else "the"
+            reminder = (f"Average offsets: A → D {ds.signed(ad)} ms, D → A {ds.signed(da)} ms. Wooting settings "
+                       f"trim a consistent directional bias like this; drills fix the {spread_bit} spread between "
+                       "peeks.")
+            preview = W.preview_experiments(ad, da, current.config)
+            if preview:
+                preview_bits = " ".join(e.test for e in preview)
+                reminder += (f" Candidate Wooting profile adjustment (preview — {met} of 4 gates, display only — "
+                            f"nothing changes in Wootility): {preview_bits}")
+            self.where_next.setText(reminder)
         else:
             self.where_next.setText("When every gate passes it proposes one change — actuation for a gap, Rapid Trigger "
                                     f"release for an overlap — to test for {W.TEST_SESSIONS} sessions. Nothing is "

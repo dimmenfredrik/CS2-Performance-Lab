@@ -3,23 +3,31 @@ import os
 
 import pytest
 
-from services.movement_drill import choose_drill, matching_drills
+from services.movement_drill import choose_drill, diagnosis, matching_drills
 
 
 # ── drills: every matching rule, in priority order ───────────────────────────
 
-def test_late_one_way_and_early_the_other_gets_both_drills():
+def test_late_one_way_and_early_the_other_gets_one_combined_bias_drill():
     # Fredrik's de_cache match: A → D +13.0 ms (gap), D → A −5.1 ms, overlap 44 %
     drills = matching_drills(861, 44.0, 30.0, 4.0, 13.0, -5.1)
-    assert [d.kind for d in drills] == ["overlap", "gap"]
-    assert [d.kind for d in matching_drills(861, 44.0, 54.0, 4.0, 13.0, -5.1)] == ["overlap", "gap", "spread"]
-    assert "overlap rate 44 %" in drills[0].reason and "A → D 13.0 ms early" in drills[1].reason
-    assert choose_drill(861, 44.0, 54.0, 4.0, 13.0, -5.1).kind == "overlap"   # first match is unchanged
+    assert [d.kind for d in drills] == ["bias"]
+    assert [d.kind for d in matching_drills(861, 44.0, 54.0, 4.0, 13.0, -5.1)] == ["bias", "spread"]
+    assert "overlap rate 44 %" in drills[0].reason and "A → D 13.0 ms early" in drills[0].reason
+    assert choose_drill(861, 44.0, 54.0, 4.0, 13.0, -5.1).kind == "bias"   # first match is unchanged
 
 
-def test_spread_is_listed_after_the_timing_rules():
+def test_spread_is_listed_after_the_bias_drill():
     drills = matching_drills(500, 45.0, 53.6, 3.9, 9.0, -3.0)
-    assert [d.kind for d in drills] == ["overlap", "spread"]
+    assert [d.kind for d in drills] == ["bias", "spread"]
+
+
+def test_diagnosis_is_built_from_the_same_four_numbers():
+    text = diagnosis(44.0, 53.6, 3.9, 13.0, -9.0, 55.0)
+    assert "D → A -9.0 ms overlap = lifting D late" in text
+    assert "A → D +13.0 ms gap = pressing D late" in text
+    assert "53.6" not in text and "54 ms" in text   # rounded for display
+    assert "55%" in text
 
 
 def test_dialed_in_and_mixed_stand_alone():
@@ -140,6 +148,37 @@ def test_signed_and_thin_formatting():
     from interface import ds
     assert ds.signed(13.0) == "+13.0" and ds.signed(-5.1) == "−5.1" and ds.signed(None) == "—"
     assert ds.thin(2630) == "2 630"
+
+
+def test_optimizer_shows_candidate_preview_before_gates_pass(ctx, qapp):
+    from interface.optimizer import OptimizerPage
+    from tests.test_wooting_suggest import add_play, hw
+    cid = ctx.configs.save_and_set_current(hw(actuation=0.80, rt=False), "Base")
+    # 3 play sessions and 2,400 strafes (both minimums met), gap exactly at +8 ms (fails the strict >8 gate),
+    # overlap at −9 ms (passes) — the borderline case from the request.
+    for day, m in ((10, "de_mirage"), (11, "de_inferno"), (12, "de_nuke")):
+        add_play(ctx, cid, day, m, 8_000, -9_000, n=400)
+    opt = OptimizerPage(ctx)
+    assert "4 of 4 gates" not in opt.perkey_card.title.text()
+    text = opt.where_next.text()
+    assert "Average offsets: A → D +8.0 ms, D → A −9.0 ms" in text
+    assert "Wooting settings trim a consistent directional bias" in text
+    assert "drills fix the" in text and "spread between peeks" in text
+    assert "Candidate Wooting profile adjustment (preview — 3 of 4 gates" in text
+    assert "display only — nothing changes in Wootility" in text
+    assert "Try D with Rapid Trigger on, release 0.20 mm, for 3 sessions" in text
+    assert "Try D with actuation 0.70 mm (now 0.80 mm), A unchanged, for 3 sessions" in text
+
+
+def test_optimizer_hides_candidate_preview_once_the_real_test_is_ready(ctx, qapp, baseline_config):
+    from interface.optimizer import OptimizerPage
+    from tests.test_wooting_suggest import add_play
+    cid = ctx.configs.save_and_set_current(baseline_config, "Base")
+    for day, m in ((10, "de_mirage"), (11, "de_inferno"), (12, "de_nuke")):
+        add_play(ctx, cid, day, m, 15_000, -12_000, n=200)
+    opt = OptimizerPage(ctx)
+    assert "4 OF 4 GATES" in opt.perkey_card.title.text()
+    assert "Candidate Wooting profile adjustment (preview" not in opt.where_next.text()
 
 
 def test_optimizer_and_analytics_render_with_data(ctx, qapp, baseline_config):

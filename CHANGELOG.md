@@ -5,6 +5,24 @@ Each version comes in its own folder, `CS2_Performance_Lab_vX.YY`. Your data is 
 older folder as a fallback. An older version will refuse to open a database that a newer version has
 upgraded; a backup is made automatically before every upgrade.
 
+## v1.08 — habit & rhythm coaching copy (27 Nov 2026)
+
+- Text only — no layout, color, spacing, or component changes; all v1.07 soft-card styling is unchanged.
+- Movement Lab ("DRILL FOR THE SELECTED SESSION"): the drill text now opens with a plain-English diagnosis
+  built from the session's own numbers — median bias (which key, which direction, how late: e.g. "D → A −5.0 ms
+  overlap = lifting D late") kept separate from spread/rhythm variance (e.g. "Spread is 33 ms, only 5% within
+  ±2 ms—inconsistent cadence between peeks, not just a single fixed delay"). Overlap and gap findings now
+  combine into one titled drill (e.g. "Fix D → A Overlap / A → D Gap") with exact reps and minutes, instead of
+  two separate generic lines; a wide-spread finding keeps its own separate "Tighten N ms Rhythm Spread" drill.
+  Never more than the two drills.
+- Optimizer (per-key test hero card): while gates haven't all passed yet, the card's text now states the
+  average directional offsets in ms and a "Candidate Wooting profile adjustment (preview — N of 4 gates,
+  display only — nothing changes in Wootility)" with the specific actuation / Rapid Trigger values that would
+  be tested, computed from the pooled medians alone (`services/wooting_suggest.preview_experiments`), ahead of
+  the cross-session agreement gate that the real per-key test still waits for.
+- `services/movement_drill.py` and `services/wooting_suggest.py` (new `pooled_medians` fields `spread_ms` /
+  `pct_within_tol`, new `preview_experiments()`); 205 tests pass (193 + 12 new, covering the new copy).
+
 ## v1.07 update 11 — soft grouped style everywhere (27 Nov 2026)
 
 - The soft style is now the app default (`interface/theme.py`): every card 18 px with a faint top highlight and a

@@ -149,7 +149,9 @@ def analyse(db: Database, config_id: int, classifier: ClassifierConfig,
 
 def pooled_medians(db: Database, config_id: int, classifier: ClassifierConfig) -> dict:
     """The numbers behind the gates, available before the gates pass (v1.07, display only):
-    pooled A → D / D → A medians in ms, play sessions (gaming day + map) and strafes on this configuration."""
+    pooled A → D / D → A medians in ms, play sessions (gaming day + map) and strafes on this configuration,
+    plus the all-switch spread (ms) and the share within the perfect tolerance (%) — the same two numbers
+    the Movement Lab shows, so the Optimizer can explain a bias vs. a rhythm problem with the same language."""
     rows = db.query(
         """SELECT e.occurred_ms, s.map_name, e.direction, e.offset_us FROM strafe_events e
            JOIN sessions s ON s.id = e.session_id
@@ -160,9 +162,15 @@ def pooled_medians(db: Database, config_id: int, classifier: ClassifierConfig) -
     plays = {(gaming_day(r["occurred_ms"]), r["map_name"] or "unknown map") for r in rows}
     ad = [r["offset_us"] for r in rows if r["direction"] == "AD"]
     da = [r["offset_us"] for r in rows if r["direction"] == "DA"]
+    spread_ms = pct_within_tol = None
+    if rows:
+        from monitoring.classify import summarize_by_direction
+        g = summarize_by_direction([r["offset_us"] for r in rows], [r["direction"] for r in rows], classifier)["all"]
+        spread_ms, pct_within_tol = g.sd_offset_ms, g.pct_perfect
     return {"n_sessions": len(plays), "n_strafes": len(rows),
             "median_ad_ms": float(np.median(ad)) / 1000 if ad else None,
-            "median_da_ms": float(np.median(da)) / 1000 if da else None}
+            "median_da_ms": float(np.median(da)) / 1000 if da else None,
+            "spread_ms": spread_ms, "pct_within_tol": pct_within_tol}
 
 
 def experiments(late_dir: str, early_dir: str, late_ms: float, early_ms: float, hw: HardwareConfig) -> list:
@@ -201,6 +209,22 @@ def experiments(late_dir: str, early_dir: str, late_ms: float, early_ms: float, 
         test=test, alternative=alt,
         why=f"Neither key is down between {x} letting go and {y} registering; a shallower actuation makes {y} register sooner."))
     return out
+
+
+def preview_experiments(median_ad_ms: Optional[float], median_da_ms: Optional[float],
+                        hw: Optional[HardwareConfig]) -> list:
+    """Candidate per-key adjustments from the pooled A → D / D → A medians alone (same math as
+    experiments(), the same gap/overlap split as the gate cells), without waiting for the cross-session
+    agreement gate. For the Optimizer's 'Candidate Wooting Profile Adjustment' preview: a specific,
+    testable value to try while the per-key test is still gathering evidence. Display only — nothing is
+    changed in Wootility, and this is never a finished test, only a preview of what one would try."""
+    if median_ad_ms is None or median_da_ms is None or hw is None:
+        return []
+    if median_da_ms > median_ad_ms:
+        late_dir, early_dir, late_ms, early_ms = "AD", "DA", median_ad_ms, median_da_ms
+    else:
+        late_dir, early_dir, late_ms, early_ms = "DA", "AD", median_da_ms, median_ad_ms
+    return experiments(late_dir, early_dir, late_ms, early_ms, hw)
 
 
 EXPECTATION = ("Change one setting at a time. A 0.1–0.2 mm change probably shifts a switch by only a millisecond "

@@ -102,6 +102,38 @@ def test_rapid_trigger_off_is_explained():
     assert late.test.startswith("Rapid Trigger is off on D")
 
 
+# ── preview: candidate values from the medians alone, before the agreement gate ────
+
+def test_preview_uses_the_same_split_as_the_gate_cells():
+    # A → D +8.0 ms (gap, borderline), D → A −9.0 ms (overlap, passed) — the Optimizer screenshot case
+    late, gap = W.preview_experiments(8.0, -9.0, hw())
+    assert late.title == "D → A is 9.0 ms late (overlap)"
+    assert gap.title == "A → D is 8.0 ms early (gap)"
+
+
+def test_preview_needs_both_medians_and_hardware():
+    assert W.preview_experiments(None, -9.0, hw()) == []
+    assert W.preview_experiments(8.0, None, hw()) == []
+    assert W.preview_experiments(8.0, -9.0, None) == []
+
+
+def test_preview_available_before_three_sessions_agree(ctx, cid):
+    add_play(ctx, cid, 10, "de_mirage", 15_000, -12_000, n=50)   # one session only: 'inconsistent', not 'asymmetry'
+    a = W.analyse(ctx.db, cid, CFG, hw())
+    assert a.status != "asymmetry" and a.experiments == []
+    p = W.pooled_medians(ctx.db, cid, CFG)
+    preview = W.preview_experiments(p["median_ad_ms"], p["median_da_ms"], hw())
+    assert len(preview) == 2
+
+
+def test_pooled_medians_include_spread_and_within_tolerance(ctx, cid):
+    add_play(ctx, cid, 10, "de_mirage", 15_000, -12_000, n=50)
+    p = W.pooled_medians(ctx.db, cid, CFG)
+    assert p["spread_ms"] is not None and p["spread_ms"] >= 0
+    assert p["pct_within_tol"] is not None and 0.0 <= p["pct_within_tol"] <= 100.0
+    assert W.pooled_medians(ctx.db, cid + 999, CFG)["spread_ms"] is None   # no strafes: no spread
+
+
 # ── game-state debounce ───────────────────────────────────────────────────────
 
 class _Mon:

@@ -663,7 +663,7 @@ class MovementLabPage(Page):
             for card in (self.card_n, self.card_perfect, self.card_median, self.card_spread, self.card_overlap):
                 card.set("—")
             self.session_card.set_status(T3, "Timing verdict", "")
-            self._show_drills([])
+            self._show_drills([], "")
             return
         cfg = self.monitor.classifier
         offsets, dirs = selected
@@ -698,9 +698,14 @@ class MovementLabPage(Page):
 
         self.dist_disc.set_summary(f"{ds.thin(g.n)} strafes · {_fmt(g.pct_perfect, ' %', 0)} within ±{tol_ms:g} ms · "
                                    f"spread {_fmt(g.sd_offset_ms, ' ms')}")
-        from services.movement_drill import matching_drills
-        self._show_drills(matching_drills(g.n, overlap_pct, g.sd_offset_ms, g.median_offset_ms,
-                                          groups["AD"].median_offset_ms, groups["DA"].median_offset_ms))
+        from services.movement_drill import diagnosis, matching_drills
+        drills = matching_drills(g.n, overlap_pct, g.sd_offset_ms, g.median_offset_ms,
+                                 groups["AD"].median_offset_ms, groups["DA"].median_offset_ms)
+        diag = diagnosis(overlap_pct, g.sd_offset_ms, g.median_offset_ms,
+                         groups["AD"].median_offset_ms, groups["DA"].median_offset_ms, g.pct_perfect,
+                         tol_ms=tol_ms) \
+            if drills and drills[0].kind not in ("dialed", "mixed") else ""
+        self._show_drills(drills, diag)
 
         ad_m, da_m = groups["AD"].median_offset_ms, groups["DA"].median_offset_ms
         self.ruler.set_data([("A → D", ad_m, True, _dir_words(ad_m, cfg, "AD")[0]),
@@ -722,19 +727,25 @@ class MovementLabPage(Page):
                          _fmt(dg.pct_early, " %", 0), _timing(dg.median_offset_ms, cfg)))
         fill_table(self.dir_table, rows)
 
-    def _show_drills(self, drills: list) -> None:
+    def _show_drills(self, drills: list, diag: str = "") -> None:
         self.drill.setVisible(bool(drills))
         if not drills:
             self.drill.setText("")
             return
+        from services.movement_drill import BIAS_MINUTES, SPREAD_MINUTES
+        drill_minutes = {"bias": BIAS_MINUTES, "spread": SPREAD_MINUTES}
+        minutes = sum(drill_minutes.get(dr.kind, 0) for dr in drills)
         parts = [f"<div style='color:{DUSK_TEXT}; font-size:11px; font-weight:700; letter-spacing:0.9px;'>"
                  f"{'DRILLS' if len(drills) > 1 else 'DRILL'} FOR THE SELECTED SESSION · NEXT "
-                 f"{5 * len(drills)} MIN</div>"]
+                 f"{minutes or 5} MIN</div>"]
+        if diag:
+            parts.append(f"<p style='margin-top:8px'><span style='color:{T2}'>{diag}</span></p>")
         for i, dr in enumerate(drills, 1):
             color = MINT if dr.kind == "dialed" else T1
             num = f"<span style='color:{DUSK_TEXT}; font-family:JetBrains Mono; font-weight:700'>{i}</span>&nbsp;&nbsp;" \
                 if len(drills) > 1 else ""
-            parts.append(f"<p style='margin-top:6px'>{num}<span style='color:{color}'>{dr.text}</span> "
+            title = f"<b style='color:{T1}'>{dr.title}:</b> " if dr.title else ""
+            parts.append(f"<p style='margin-top:6px'>{num}{title}<span style='color:{color}'>{dr.text}</span> "
                          f"<span style='color:{T3}; font-size:12px'>({dr.reason})</span></p>")
         self.drill.setText("".join(parts))
         self.drill.setToolTip("Your drill rules, applied to the selected session (from 300 strafes); every "
