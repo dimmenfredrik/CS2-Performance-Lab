@@ -64,6 +64,10 @@ class WootingConfig:
     model: str = "Wooting 60HE+"           # free text — a label only, nothing here validates against it
     switch_type: str = "magnetic"          # "magnetic" (Hall Effect / adjustable-travel) or "mechanical"
                                            # (fixed-actuation switches — no per-key travel or Rapid Trigger)
+    split_rt: bool = True                  # False: driver only exposes one RT slider — press and release are
+                                           # kept identical in the editor rather than set independently
+    socd_active: bool = False              # metadata only: SOCD/Snap Tap was on for this setup, so its sessions
+                                           # are tagged rather than silently treated as ordinary counter-strafing
 
     def is_magnetic(self) -> bool:
         return self.switch_type != "mechanical"
@@ -151,10 +155,12 @@ class HardwareConfig:
     def from_dict(d: dict[str, Any]) -> "HardwareConfig":
         kb = d.get("keyboard", {})
         keys = {k: KeyConfig(**v) for k, v in kb.get("keys", {}).items()}
+        # every other WootingConfig field round-trips via **kwargs (not hand-listed) so a future field never
+        # needs a matching edit here to survive a save/reload — an earlier hand-listed version of this silently
+        # dropped new fields twice before this fix.
+        kb_kwargs = {k: v for k, v in kb.items() if k != "keys"}
         return HardwareConfig(
-            keyboard=WootingConfig(keys=keys, onboard_profile=kb.get("onboard_profile"), firmware=kb.get("firmware", ""),
-                                  model=kb.get("model", WootingConfig().model),
-                                  switch_type=kb.get("switch_type", WootingConfig().switch_type)),
+            keyboard=WootingConfig(keys=keys, **kb_kwargs),
             mouse=MouseConfig(**d.get("mouse", {})),
             cs2=CS2Config(**d.get("cs2", {})),
         )

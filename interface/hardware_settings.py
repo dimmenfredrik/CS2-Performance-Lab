@@ -456,6 +456,20 @@ class HardwareSettingsPage(Page):
             "Standard mechanical keyboards have fixed actuation — there's no per-key travel or Rapid Trigger to "
             "tune here. The Optimizer will suggest Movement Lab drills instead.", ds.BODY - 1, ds.T3, wrap=True)
         card.body.addWidget(self.kb_mechanical_note)
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(ds.S3)
+        self.kb_split_rt = QCheckBox("Split RT sensitivity (press / release independent)")
+        self.kb_split_rt.setChecked(True)
+        self.kb_split_rt.setToolTip("Uncheck if your driver only exposes one Rapid Trigger slider — press and "
+                                    "release are then kept identical here instead of set independently.")
+        self.kb_split_rt.toggled.connect(self._on_split_rt_toggled)
+        self.kb_socd = QCheckBox("SOCD / Snap Tap active")
+        self.kb_socd.setToolTip("Metadata only, for honest record-keeping — sessions saved under this setup are "
+                                "tagged, so a Snap Tap period doesn't silently skew counter-strafe comparisons.")
+        meta_row.addWidget(self.kb_split_rt)
+        meta_row.addWidget(self.kb_socd)
+        meta_row.addStretch(1)
+        card.body.addLayout(meta_row)
         top = QHBoxLayout()
         self.uniform = QCheckBox("Same settings for W, A, S, D")
         self.uniform.setChecked(True)
@@ -484,10 +498,38 @@ class HardwareSettingsPage(Page):
                 w.valueChanged.connect(self._mirror_uniform)
             for w in (row.rt, row.continuous):
                 w.toggled.connect(self._mirror_uniform)
+            self._wire_split_rt(row)
         self.kb_model.currentTextChanged.connect(self._sync_switch_type)
         self.kb_switch.currentIndexChanged.connect(self._sync_switch_type)
         self._sync_switch_type()
         self.add(card)
+
+    def _wire_split_rt(self, row: "KeyRow") -> None:
+        """While 'Split RT sensitivity' is unchecked, this row's press and release stay identical — for a
+        driver that only exposes one Rapid Trigger slider. Two-way synced, same guarded pattern as paired_slider."""
+        busy = {"on": False}
+
+        def from_press(v: float) -> None:
+            if busy["on"] or self.kb_split_rt.isChecked():
+                return
+            busy["on"] = True
+            row.release.setValue(v)
+            busy["on"] = False
+
+        def from_release(v: float) -> None:
+            if busy["on"] or self.kb_split_rt.isChecked():
+                return
+            busy["on"] = True
+            row.press.setValue(v)
+            busy["on"] = False
+
+        row.press.valueChanged.connect(from_press)
+        row.release.valueChanged.connect(from_release)
+
+    def _on_split_rt_toggled(self, checked: bool) -> None:
+        if not checked:   # unified now: snap every row's release to match its press right away
+            for row in self.key_rows.values():
+                row.release.setValue(row.press.value())
 
     def _sync_switch_type(self, *_args) -> None:
         mechanical = self.kb_switch.currentData() == "mechanical"
@@ -652,6 +694,8 @@ class HardwareSettingsPage(Page):
                 firmware=self.kb_fw.text().strip(),
                 model=self.kb_model.currentText().strip() or WootingConfig().model,
                 switch_type=self.kb_switch.currentData() or WootingConfig().switch_type,
+                split_rt=self.kb_split_rt.isChecked(),
+                socd_active=self.kb_socd.isChecked(),
             ),
             mouse=MouseConfig(
                 dpi=self.dpi.value(), polling_hz=self.polling.currentData(), firmware=self.mouse_fw.text().strip(),
@@ -688,6 +732,10 @@ class HardwareSettingsPage(Page):
         self.kb_model.setCurrentText(kb.model)
         idx = self.kb_switch.findData(kb.switch_type)
         self.kb_switch.setCurrentIndex(max(idx, 0))
+        self.kb_split_rt.blockSignals(True)
+        self.kb_split_rt.setChecked(kb.split_rt)
+        self.kb_split_rt.blockSignals(False)
+        self.kb_socd.setChecked(kb.socd_active)
         self.uniform.blockSignals(True)
         self.uniform.setChecked(kb.is_uniform())
         self.uniform.blockSignals(False)

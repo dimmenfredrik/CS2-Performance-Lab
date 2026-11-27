@@ -448,7 +448,7 @@ class MovementLabPage(Page):
 
     def _build_perkey(self) -> None:
         from services import wooting_suggest as W
-        self.perkey_label = ds.micro("Per-key Wooting test")
+        self.perkey_label = ds.micro("Per-key actuation test")
         self.perkey_section = ds.host(ds.box("h", S2, (0, 0, 0, 0), self.perkey_label, "stretch",
                                              ds.t("full detail in Optimizer · display only", MICRO + 1, T3)))
         self.add(self.perkey_section)
@@ -457,7 +457,7 @@ class MovementLabPage(Page):
             f"Looks at every strafe on your current configuration. Suggests a test only when one direction is "
             f"late by more than {W.ASYMMETRY_MS:.0f} ms while the other is early by more than {W.ASYMMETRY_MS:.0f} ms, "
             f"over at least {W.MIN_SESSIONS} play sessions (day + map) and {W.MIN_STRAFES:,} strafes, with most "
-            f"play sessions agreeing. Display only: nothing is changed in Wootility. " + W.EXPECTATION)
+            f"play sessions agreeing. Display only: apply manually in your keyboard software. " + W.EXPECTATION)
         self.perkey = card
         row = QHBoxLayout()
         row.setSpacing(S5)
@@ -782,8 +782,8 @@ class MovementLabPage(Page):
         self.g_gap_v.setText(f"{ds.signed(gates['gap_ms'])} {'✓' if gates['gap'] else '✕'}")
         self.g_ov_v.setText(f"{ds.signed(gates['ov_ms'])} {'✓' if gates['overlap'] else '✕'}")
         met = sum(gates[k] for k in ("sessions", "strafes", "gap", "overlap"))
-        ds.set_micro(self.perkey_label, f"Per-key Wooting test · {met} of 4 gates")
-        self.gates_disc.set_summary(f"per-key Wooting test {met} of 4 gates · input check, classifier, export")
+        ds.set_micro(self.perkey_label, f"Per-key actuation test · {met} of 4 gates")
+        self.gates_disc.set_summary(f"per-key actuation test {met} of 4 gates · input check, classifier, export")
 
         self.perkey_head.setText(a.headline())
         self.perkey_head.setVisible(a.status != "not_enough")   # the meters above already say what is missing

@@ -75,7 +75,7 @@ class DashboardPage(Page):
     def _build_setup(self) -> QWidget:
         g = ds.GroupSection("Active setup")
         self.setup_group = g
-        self.card_keyboard = ds.GroupRow("Wooting 60HE+", "key", mono_value=True)
+        self.card_keyboard = ds.GroupRow("Keyboard", "key", mono_value=True)
         self.keycaps = {k: ds.Keycap(k, "", None, 24) for k in "AD"}
         for kc in self.keycaps.values():
             self.card_keyboard.lead.addWidget(kc)
@@ -86,7 +86,8 @@ class DashboardPage(Page):
             g.add(r)
         self.tool_setup = ds.LinkRow("Update setup", lambda: self._go("hardware"), "chev_right")
         self.tool_setup.setLayoutDirection(Qt.RightToLeft)
-        self.tool_setup.setToolTip("Changed something in Wootility or CS2? Save it so sessions are compared fairly.")
+        self.tool_setup.setToolTip("Changed something in your keyboard or mouse software, or in CS2? Save it so "
+                                   "sessions are compared fairly.")
         g.add(self.tool_setup)
         return g
 
@@ -162,6 +163,7 @@ class DashboardPage(Page):
         cfg = current.config
         for key, kc in self.keycaps.items():
             kc.setToolTip(f"{key}: {cfg.keyboard.keys[key].actuation_mm:.2f} mm actuation")
+        self.card_keyboard.title.setText(cfg.keyboard.model or "Keyboard")
         self.card_keyboard.set(ad_line(cfg))
         self.card_keyboard.setToolTip(cfg.keyboard.summary())
         self.card_mouse.set(f"{cfg.mouse.dpi} DPI · {cfg.mouse.polling_hz} Hz")

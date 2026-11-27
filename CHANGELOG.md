@@ -5,6 +5,34 @@ Each version comes in its own folder, `CS2_Performance_Lab_vX.YY`. Your data is 
 older folder as a fallback. An older version will refuse to open a database that a newer version has
 upgraded; a backup is made automatically before every upgrade.
 
+## v1.08 update 3 — Wooting/Wootility sweep + magnetic-keyboard future-proofing (28 Nov 2026)
+
+- Layout, colors, spacing and card structure unchanged everywhere; copy, new fields, and one shared-helper fix.
+- Swept the remaining hardcoded "Wooting"/"Wootility" strings: Dashboard's keyboard card now shows the saved
+  `model` as its title (was always "Wooting 60HE+") and its "Update setup" tooltip is vendor-neutral; Movement
+  Lab's per-key section is "Per-key actuation test" (was "Per-key Wooting test") and its context chip shows the
+  saved model's own name via `chip_line()` (was always prefixed "Wooting 60HE+ ·"); the first-run welcome dialog
+  no longer names Wooting/Wootility specifically. `interface/setup_text.py`'s `ad_line()`/`chip_line()` (shared
+  by the Dashboard, Movement Lab's chip, and the Optimizer's top chip) now show "fixed actuation" instead of a
+  bare mm reading for a standard mechanical setup — this is also what fixed the Optimizer's "Current setup" chip.
+- `domain/models.py`: `WootingConfig` gets two more backward-compatible fields: `split_rt` (default `True`; when
+  `False`, RT press and release are kept identical by the editor, for a driver that only exposes one RT slider)
+  and `socd_active` (default `False`, metadata only — tags a setup's sessions so a Snap Tap/SOCD period doesn't
+  silently pass as ordinary counter-strafing). `HardwareConfig.from_dict` now rebuilds `WootingConfig` via
+  `**kwargs` instead of a hand-listed set of keyword args, so a future field added there will round-trip through
+  a saved config automatically — the previous hand-listed version is what silently dropped `model`/`switch_type`
+  until update 2's fix, and would have done the same again here.
+- `config/hardware_profiles.json`: actuation and Rapid Trigger sensitivity now go down to 0.05 mm (was 0.10 mm)
+  in 0.01 mm steps (was 0.05 mm) — the Hardware & Settings spinboxes and their paired sliders pick this up
+  automatically, since they already read their range from this file.
+- Hardware & Settings, keyboard section: two new checkboxes next to the model/switch-type row — "Split RT
+  sensitivity (press / release independent)", checked by default, and "SOCD / Snap Tap active". Unchecking split
+  RT immediately syncs every key row's release to its press value and keeps the two mirrored from then on
+  (either field can still be typed into; the other follows).
+- 13 new tests (the dynamic Dashboard/Movement Lab/Optimizer copy, the step-precision config, split-RT sync in
+  both directions, SOCD/split-RT round-trip through the editor and through serialization, old-config defaults);
+  246 tests pass.
+
 ## v1.08 update 2 — vendor-agnostic keyboard support (27 Nov 2026)
 
 - Layout, colors, spacing and card structure unchanged everywhere; this is new fields + copy only.

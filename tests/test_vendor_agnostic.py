@@ -186,3 +186,137 @@ def test_locked_card_still_shows_mm_values_for_magnetic_setup(ctx, qapp):
     page = HardwareSettingsPage(ctx)
     assert "mm" in page.kb_big.text()
     assert page.travel["A"].act == pytest.approx(0.35)
+
+
+# ── Dashboard / Movement Lab / Optimizer chip: dynamic model name, neutral copy ──
+
+def test_dashboard_keyboard_card_shows_saved_model(ctx, qapp):
+    from interface.dashboard import DashboardPage
+    ctx.configs.save_and_set_current(hw_with(model="SteelSeries Apex Pro", switch_type="magnetic"), "Apex")
+    page = DashboardPage(ctx)
+    assert page.card_keyboard.title.text() == "SteelSeries Apex Pro"
+    assert "mm" in page.card_keyboard.value.text()
+
+
+def test_dashboard_keyboard_card_shows_fixed_actuation_for_mechanical(ctx, qapp):
+    from interface.dashboard import DashboardPage
+    ctx.configs.save_and_set_current(hw_with(model="Generic TKL", switch_type="mechanical"), "Mech")
+    page = DashboardPage(ctx)
+    assert page.card_keyboard.title.text() == "Generic TKL"
+    assert page.card_keyboard.value.text() == "fixed actuation"
+
+
+def test_movement_lab_chip_shows_saved_model_not_wooting(ctx, qapp):
+    from interface.movement_lab import MovementLabPage
+    from monitoring.service import MonitorService
+    from tests.test_monitor_service import FakeCapture
+    ctx.configs.save_and_set_current(hw_with(model="DrunkDeer", switch_type="magnetic"), "DrunkDeer setup")
+    page = MovementLabPage(ctx, MonitorService(ctx, capture_factory=FakeCapture))
+    chip_text = page.config_chip.label.text()
+    assert "DrunkDeer" in chip_text
+    assert "wooti" not in chip_text.lower()
+
+
+def test_optimizer_top_chip_shows_fixed_actuation_for_mechanical(ctx, qapp):
+    from interface.optimizer import OptimizerPage
+    ctx.configs.save_and_set_current(hw_with(model="Generic TKL", switch_type="mechanical"), "Mech")
+    opt = OptimizerPage(ctx)
+    assert "fixed actuation" in opt.chip.label.text()
+    assert "mm" not in opt.chip.label.text()
+
+
+def test_optimizer_top_chip_still_shows_mm_for_magnetic(ctx, qapp):
+    from interface.optimizer import OptimizerPage
+    ctx.configs.save_and_set_current(hw_with(switch_type="magnetic", actuation=0.35), "Normal")
+    opt = OptimizerPage(ctx)
+    assert "mm" in opt.chip.label.text()
+
+
+# ── Magnetic-keyboard future-proofing: step precision, split RT, SOCD metadata ──
+
+def test_actuation_and_rt_fields_support_hundredths_mm_precision():
+    from core.settings import hardware_profiles
+    kb = hardware_profiles()["keyboard"]
+    assert kb["actuation_mm"]["min"] == pytest.approx(0.05)
+    assert kb["actuation_mm"]["step"] == pytest.approx(0.01)
+    assert kb["rapid_trigger_sensitivity_mm"]["min"] == pytest.approx(0.05)
+    assert kb["rapid_trigger_sensitivity_mm"]["step"] == pytest.approx(0.01)
+
+
+def test_hardware_settings_spinboxes_use_the_new_step_precision(ctx, qapp):
+    from interface.hardware_settings import HardwareSettingsPage
+    page = HardwareSettingsPage(ctx)
+    row = page.key_rows["A"]
+    assert row.actuation.singleStep() == pytest.approx(0.01)
+    assert row.actuation.minimum() == pytest.approx(0.05)
+    assert row.press.singleStep() == pytest.approx(0.01)
+
+
+def test_wooting_config_defaults_to_split_rt_and_no_socd():
+    kb = WootingConfig()
+    assert kb.split_rt is True
+    assert kb.socd_active is False
+
+
+def test_split_rt_round_trips_through_serialization():
+    kb = WootingConfig(split_rt=False, socd_active=True)
+    cfg = HardwareConfig(keyboard=kb, mouse=MouseConfig(), cs2=CS2Config(sensitivity=1.0))
+    restored = HardwareConfig.from_dict(cfg.to_dict())
+    assert restored.keyboard.split_rt is False
+    assert restored.keyboard.socd_active is True
+
+
+def test_old_saved_config_defaults_split_rt_and_socd(ctx, qapp):
+    cfg = hw_with()
+    d = cfg.to_dict()
+    del d["keyboard"]["split_rt"]
+    del d["keyboard"]["socd_active"]
+    restored = HardwareConfig.from_dict(d)
+    assert restored.keyboard.split_rt is True
+    assert restored.keyboard.socd_active is False
+
+
+def test_unchecking_split_rt_syncs_press_and_release(ctx, qapp):
+    from interface.hardware_settings import HardwareSettingsPage
+    page = HardwareSettingsPage(ctx)
+    page.set_editing(True)
+    row = page.key_rows["A"]
+    row.press.setValue(0.70)
+    row.release.setValue(0.20)
+    assert row.press.value() != row.release.value()
+    page.kb_split_rt.setChecked(False)
+    assert row.press.value() == row.release.value() == pytest.approx(0.70)
+    row.press.setValue(0.55)
+    assert row.release.value() == pytest.approx(0.55)   # stays synced while unchecked
+    row.release.setValue(0.33)
+    assert row.press.value() == pytest.approx(0.33)      # syncs from either direction
+
+
+def test_checking_split_rt_lets_press_and_release_diverge_again(ctx, qapp):
+    from interface.hardware_settings import HardwareSettingsPage
+    page = HardwareSettingsPage(ctx)
+    page.set_editing(True)
+    row = page.key_rows["A"]
+    page.kb_split_rt.setChecked(False)
+    row.press.setValue(0.50)
+    page.kb_split_rt.setChecked(True)
+    row.release.setValue(0.10)
+    assert row.press.value() == pytest.approx(0.50)
+    assert row.release.value() == pytest.approx(0.10)
+
+
+def test_split_rt_and_socd_round_trip_through_the_editor(ctx, qapp):
+    from interface.hardware_settings import HardwareSettingsPage
+    page = HardwareSettingsPage(ctx)
+    page.set_editing(True)
+    page.kb_split_rt.setChecked(False)
+    page.kb_socd.setChecked(True)
+    cfg = page.editor_config()
+    assert cfg.keyboard.split_rt is False
+    assert cfg.keyboard.socd_active is True
+
+    page.kb_split_rt.setChecked(True)
+    page.kb_socd.setChecked(False)
+    page.load_into_editor(cfg)
+    assert page.kb_split_rt.isChecked() is False
+    assert page.kb_socd.isChecked() is True

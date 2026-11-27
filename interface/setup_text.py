@@ -21,7 +21,10 @@ def key_line(k: KeyConfig, arrows: bool = True) -> str:
 
 
 def ad_line(cfg: HardwareConfig, arrows: bool = True) -> str:
-    """The strafe keys: one line when A and D match, otherwise 'A … · D …'."""
+    """The strafe keys: one line when A and D match, otherwise 'A … · D …' — or 'fixed actuation' for a
+    standard mechanical board, which has no per-key travel to show."""
+    if not cfg.keyboard.is_magnetic():
+        return "fixed actuation"
     a, d = cfg.keyboard.keys["A"], cfg.keyboard.keys["D"]
     if a == d:
         return key_line(a, arrows)
@@ -29,7 +32,11 @@ def ad_line(cfg: HardwareConfig, arrows: bool = True) -> str:
 
 
 def chip_line(cfg: HardwareConfig) -> str:
-    """'Wooting 60HE+ · 0.80 mm · RT 0.60 / 0.40 · 800 DPI · 680 eDPI' for the Movement Lab context chip."""
+    """'<model> · 0.80 mm · RT 0.60 / 0.40 · 800 DPI · 680 eDPI' for the Movement Lab context chip, using the
+    saved keyboard model's own name — or '<model> · fixed actuation · ...' for a standard mechanical board."""
+    model = cfg.keyboard.model or "Keyboard"
+    if not cfg.keyboard.is_magnetic():
+        return f"{model} · fixed actuation · {cfg.edpi:g} eDPI"
     a, d = cfg.keyboard.keys["A"], cfg.keyboard.keys["D"]
     if a == d:
         keys = key_line(a, arrows=False)
@@ -38,7 +45,7 @@ def chip_line(cfg: HardwareConfig) -> str:
             rt = f" · {k.rt_press_mm:.2f}/{k.rt_release_mm:.2f}" if k.rapid_trigger and k.rt_press_mm is not None else ""
             return f"{k.actuation_mm:.2f}{rt}"
         keys = f"A {short(a)} · D {short(d)}"
-    return f"Wooting 60HE+ · {keys} · {cfg.edpi:g} eDPI"
+    return f"{model} · {keys} · {cfg.edpi:g} eDPI"
 
 
 def resolution(cfg: HardwareConfig) -> str:

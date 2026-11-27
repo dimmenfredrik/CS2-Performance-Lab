@@ -2,8 +2,8 @@
   "_comment": "Allowed ranges used for input validation. Values marked verify=true are not guaranteed by an official spec I could find; check them against what Wootility / the Endgame Gear tool shows for your firmware and edit here if they differ.",
   "keyboard": {
     "model": "Wooting 60HE+",
-    "actuation_mm": {"min": 0.1, "max": 4.0, "step": 0.05, "verify": true},
-    "rapid_trigger_sensitivity_mm": {"min": 0.1, "max": 4.0, "step": 0.05, "verify": true},
+    "actuation_mm": {"min": 0.05, "max": 4.0, "step": 0.01, "verify": true},
+    "rapid_trigger_sensitivity_mm": {"min": 0.05, "max": 4.0, "step": 0.01, "verify": true},
     "experiment_actuation_values_mm": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0],
     "excluded_features": {
       "snap_tap_socd": "Excluded from experiments: Valve removes players from official servers for input-automation features such as SOCD/snap tap."

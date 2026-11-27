@@ -134,7 +134,8 @@ class MainWindow(QMainWindow):
             "First, record your current setup as the baseline configuration:\n\n"
             "• your CS2 sensitivity (use 'Detect from CS2 config' or type it)\n"
             "• your mouse settings (800 DPI, polling rate, …)\n"
-            "• your Wooting actuation / Rapid Trigger values for W, A, S, D as shown in Wootility\n\n"
+            "• your keyboard's actuation / Rapid Trigger values for W, A, S, D as shown in its configuration "
+            "software\n\n"
             "Then press 'Save as current configuration'.")
         self.go_to("hardware")
         self.pages["hardware"].set_editing(True)

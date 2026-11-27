@@ -20,7 +20,7 @@ def test_cm_per_360_matches_cs2_formula(baseline_config):
 @pytest.mark.parametrize("bad", [
     lambda c: c.with_changes(cs2=CS2Config(sensitivity=0)),
     lambda c: c.with_changes(mouse=MouseConfig(polling_hz=3000)),
-    lambda c: c.with_changes(keyboard=WootingConfig(keys={k: KeyConfig(actuation_mm=0.05) for k in "WASD"})),
+    lambda c: c.with_changes(keyboard=WootingConfig(keys={k: KeyConfig(actuation_mm=0.02) for k in "WASD"})),
     lambda c: c.with_changes(keyboard=WootingConfig(keys={k: KeyConfig(rapid_trigger=True) for k in "WASD"})),
     lambda c: c.with_changes(keyboard=WootingConfig(keys={"W": KeyConfig()})),
 ])
